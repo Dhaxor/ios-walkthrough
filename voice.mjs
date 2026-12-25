@@ -1,11 +1,13 @@
 // The Mac's voice and its ear, in a process of their own so that nothing the walkthrough does can make them stutter.
 // One player stays open and is handed silence until there is a song: a player started for each song took up to 20
-// seconds to be heard on these Macs. (It is still the way out if the open one will not run.) A recorder on the same loopback tells how loud each second really was.
-import { spawn } from "node:child_process";
+// seconds to be heard on these Macs. A recorder on the same loopback tells how loud each second really was.
+// Now and then the loopback stops for both without an error. So each is watched, and started over when it stands still.
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 
-const RATE = 44100, CHUNK = Buffer.alloc((RATE / 10) * 4), LOOP = "BlackHole 2ch", songs = new Map(), files = new Map();
-let now = null, gone = false, fails = 0, plain = null;
+const RATE = 44100, CHUNK = Buffer.alloc((RATE / 10) * 4), LOOP = "BlackHole 2ch", STILL_MS = 4000, songs = new Map(), files = new Map();
+let now = null, gone = false, plain = null, voice = null, ear = null, fed = Date.now(), heard = Date.now(), quiet = 0, stuck = 0;
+const say = (said) => process.send({ said });
 
 /** The samples of a 16-bit stereo WAV. */
 export function samplesOf(b) {
@@ -16,11 +18,11 @@ export function samplesOf(b) {
 
 function speak() {
   const sox = spawn("sox", ["-q", "--buffer", "4096", "-t", "raw", "-r", String(RATE), "-e", "signed", "-b", "16", "-c", "2", "-", "-t", "coreaudio", LOOP], { stdio: ["pipe", "ignore", "pipe"] });
-  let open = true, says = ""; sox.stderr.on("data", (d) => (says += d)); sox.stdin.on("error", () => {});
-  sox.on("exit", (code) => { open = false; if (gone) return; fails++; process.send({ said: `the voice stopped (${code}) ${says.slice(0, 200)}` }); if (fails < 4) setTimeout(speak, 1000); });
+  let open = true, says = ""; voice = sox; fed = Date.now(); sox.stderr.on("data", (d) => (says += d)); sox.stdin.on("error", () => {});
+  sox.on("exit", (code) => { open = false; if (gone) return; if (code) say(`the voice stopped (${code}) ${says.slice(0, 200)}`); setTimeout(speak, 700); });
   const more = () => {
     if (!open) return;
-    let b = CHUNK;
+    let b = CHUNK; fed = Date.now();
     if (now) { b = now.pcm.subarray(now.at, now.at + CHUNK.length); now.at += CHUNK.length; if (!b.length) { now = null; b = CHUNK; } }
     if (sox.stdin.write(b)) setTimeout(more, 50); else sox.stdin.once("drain", more);
   };
@@ -29,20 +31,35 @@ function speak() {
 
 function listen() {
   const sox = spawn("sox", ["-q", "-t", "coreaudio", LOOP, "-t", "raw", "-r", "8000", "-e", "signed", "-b", "16", "-c", "1", "-"], { stdio: ["ignore", "pipe", "ignore"] });
-  let left = Buffer.alloc(0);
+  let left = Buffer.alloc(0); ear = sox; heard = Date.now();
   sox.stdout.on("data", (d) => {
     left = Buffer.concat([left, d]);
-    for (; left.length >= 16000; left = left.subarray(16000)) { let e = 0; for (let i = 0; i < 16000; i += 2) e += (left.readInt16LE(i) / 32768) ** 2; process.send({ at: Date.now(), level: Math.round(Math.sqrt(e / 8000) * 1000) / 1000 }); }
+    for (; left.length >= 16000; left = left.subarray(16000)) {
+      let e = 0; for (let i = 0; i < 16000; i += 2) e += (left.readInt16LE(i) / 32768) ** 2;
+      const level = Math.round(Math.sqrt(e / 8000) * 1000) / 1000;
+      heard = Date.now(); stuck = 0; quiet = now && level < 0.002 ? quiet + 1 : 0; process.send({ at: heard, level });
+    }
   });
-  sox.on("exit", () => { if (!gone) setTimeout(listen, 1000); });
+  sox.on("exit", () => { if (!gone) setTimeout(listen, 700); });
+}
+
+function watch() {
+  const t = Date.now(), deaf = t - heard > STILL_MS, dumb = t - fed > STILL_MS || quiet > 4;
+  if (!deaf && !dumb) return;
+  heard = fed = t; quiet = 0; stuck++;
+  say(`the loopback stood still (${deaf ? "recorder" : ""}${deaf && dumb ? " and " : ""}${dumb ? "voice" : ""}), started over, time ${stuck}`);
+  // The Mac's own sound service, when starting ours over has not helped twice.
+  if (stuck === 3) execFile("sudo", ["-n", "killall", "coreaudiod"], (e) => say(`the Mac's sound service was started over${e ? `: ${e.message}` : ""}`));
+  ear?.kill("SIGKILL"); voice?.kill("SIGKILL");
+  if (now && stuck > 3 && !plain) { say("afplay takes over"); plain = spawn("afplay", [now.file], { stdio: "ignore" }); plain.on("exit", () => (plain = null)); }
 }
 
 if (process.send) {
   process.on("message", (m) => {
     if (m.load) { songs.set(m.load, samplesOf(fs.readFileSync(m.file))); files.set(m.load, m.file); }
-    if (m.play) { const pcm = songs.get(m.play); now = pcm ? { pcm, at: 0 } : null; plain?.kill("SIGKILL"); plain = fails < 4 ? null : spawn("afplay", [files.get(m.play)], { stdio: "ignore" }); }
-    if (m.hush) { now = null; plain?.kill("SIGKILL"); plain = null; }
+    if (m.play || m.hush) { now = null; quiet = 0; plain?.kill("SIGKILL"); }
+    if (m.play && songs.has(m.play)) now = { pcm: songs.get(m.play), at: 0, file: files.get(m.play) };
   });
-  process.on("disconnect", () => { gone = true; process.exit(0); });
-  speak(); listen();
+  process.on("disconnect", () => { gone = true; ear?.kill("SIGKILL"); voice?.kill("SIGKILL"); plain?.kill("SIGKILL"); process.exit(0); });
+  speak(); listen(); setInterval(watch, 500);
 }

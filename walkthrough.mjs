@@ -136,6 +136,17 @@ const ready = (file) => {
   voice.send({ load: file, file: wav }); loaded.add(file);
 };
 const hush = () => { if (voice.connected) voice.send({ hush: true }); };
+/** Plays a tone until the recorder hears it, so that a quiet Mac is never taken for a deaf app. */
+async function soundWorks() {
+  const from = clockNow(); ready("tone-a.wav");
+  for (let i = 0; i < 90; i++) {
+    // The tone has 14 seconds.
+    if (i % 24 === 0) voice.send({ play: "tone-a.wav" });
+    await sleep(500);
+    if (levels.some(([at, l]) => at > from && l > 0.01)) { hush(); await sleep(1500); return; }
+  }
+  hush(); note("THE MAC HAS NO SOUND, so the checks that need it mean nothing here", "no tone heard on the loopback in 45 s");
+}
 const playOut = (file) => { ready(file); voice.send({ play: file }); log("the Mac plays", file); };
 /** When the loopback carried sound since a moment on this run's clock, as "from–to". */
 const sounded = (since) => { const on = levels.filter(([t, l]) => t >= since && l > 0.003).map(([t]) => t); return on.length ? `${on[0] - since}–${on.at(-1) - since}s` : levels.length ? "never" : "not recorded"; };
@@ -348,7 +359,7 @@ let plan = {
     check("the kept sound plays", p.rate > 0.8 && p.rate < 1.2, JSON.stringify(p));
   },
   async mic() {
-    await home(); await openSample("tin-roof"); facts.tin = await chart(); await tap("player-close");
+    await soundWorks(); await home(); await openSample("tin-roof"); facts.tin = await chart(); await tap("player-close");
     await tap("tab-listen"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
     if (facts.microphone) note("the microphone question", facts.microphone.text);
     if (await has("listen-problem", 600)) { await shot("listen-problem"); throw new Error("the microphone would not start"); }
@@ -434,7 +445,7 @@ let plan = {
       await launch(); await home(); await tap("songs-video"); await see("video-find");
       const text = await see("video-text"); await text.click(); await text.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);
       let words = ""; for (const t = Date.now(); !/Tap to play/.test(words) && Date.now() - t < 30000; ) words = await read("video-words");
-      await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
+      await soundWorks(); await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
       await sleep(4000); level("the video plays beside the app's microphone"); await shot("loop-video-alone", 0); note("the app says, video alone", await read("video-words"));
       playOut("Tin Roof.m4a"); await sleep(5000); level("the video and a song from the Mac"); await shot("loop-video-and-mac", 0); note("the app says, with the Mac's song", await read("video-words"));
       await sleep(12000); await shot("loop-video-and-mac-later", 0); await tap("video-go"); hush();
@@ -457,7 +468,7 @@ let plan = {
       const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);
       let words = ""; for (const t = Date.now(); !/Tap to play/.test(words) && Date.now() - t < 30000; ) words = await read("video-words");
       await shot("standin-ready", 0); check("stand-in: ready to play", /Tap to play/.test(words), words);
-      await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
+      await soundWorks(); await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
       const hears = /^(Listening|Tap when the song is over)$/; let time = "";
       for (const t = Date.now(); Date.now() - t < 25000; ) { words = await read("video-words"); time = await read("video-time"); if (hears.test(words) && seconds(`${time} of`) >= 5) break; await sleep(300); }
       check("stand-in: it hears the video", hears.test(words) && seconds(`${time} of`) >= 5, `clock ${time}; it says: ${words}`);
@@ -482,7 +493,7 @@ let plan = {
     } finally { facts.standin = st.log; st.stop(); hush(); fs.writeFileSync(`${OUT}/standin.log`, st.log.join("\n")); }
   },
   async tuner() {
-    await home(); await tap("tab-tuner"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
+    await soundWorks(); await home(); await tap("tab-tuner"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
     await see("tuner"); await tap("tuner-guitar"); await shot("tuner"); await audit("tuner");
     playOut("tone-a.wav"); await sleep(3500); const good = [await read("tuner-note"), await read("tuner-word")]; await shot("tuner-in-tune", 0); hush();
     check("an A string reads A, in tune", good[0] === "A" && /in tune/i.test(good[1]), good.join(", "));
