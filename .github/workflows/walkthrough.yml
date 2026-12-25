@@ -1,0 +1,41 @@
+name: Walkthrough
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: walkthrough
+  cancel-in-progress: true
+jobs:
+  walk:
+    runs-on: macos-26
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { size: large, phone: "iPhone 17 Pro" }
+          - { size: small, phone: "iPhone SE (3rd generation)" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Walk through the app
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          PHONE: ${{ matrix.phone }}
+          SIZE: ${{ matrix.size }}
+          STEPS: ${{ vars.STEPS }}
+        run: bash run.sh
+      - name: Encrypt the results
+        if: always()
+        env:
+          RESULTS_KEY: ${{ secrets.RESULTS_KEY }}
+        run: tar -czf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:RESULTS_KEY -out "results-${{ matrix.size }}.bin"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.size }}
+          path: results-${{ matrix.size }}.bin
+          retention-days: 3
+          compression-level: 0

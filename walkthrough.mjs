@@ -1,0 +1,350 @@
+// Taps through the app on a simulator. Every check prints PASS or FAIL and lands
+// in out/results.json; every screen is photographed. A step that breaks is
+// recorded, the app is started again, and the next step carries on.
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import { PNG } from "pngjs";
+import { remote } from "webdriverio";
+
+const { UDID, BUNDLE_ID, WDA_APP, SIZE = "large" } = process.env;
+const only = (process.env.STEPS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+const small = SIZE === "small";
+const OUT = "out", FILES = "work/files";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const T0 = Date.now();
+const log = (...a) => console.log(`+${((Date.now() - T0) / 1000).toFixed(1)}s`, ...a);
+const say = (e) => String(e?.message ?? e).split("\n")[0].slice(0, 300);
+const results = [], facts = {};
+const save = () => fs.writeFileSync(`${OUT}/results.json`, JSON.stringify({ size: SIZE, results, facts }, null, 1));
+const put = (kind, name, detail = "") => { results.push({ kind, name, detail }); console.log(`${kind} ${name}${detail ? `: ${detail}` : ""}`); save(); };
+const check = (name, ok, detail) => { put(ok ? "PASS" : "FAIL", name, detail); return ok; };
+const note = (name, detail) => put("NOTE", name, detail);
+const simctl = (...a) => execFileSync("xcrun", ["simctl", ...a], { encoding: "utf8", timeout: 90000 });
+const pred = (p) => `-ios predicate string:${p}`;
+
+const driver = await remote({
+  hostname: "127.0.0.1", port: 4723, path: "/", logLevel: "error", connectionRetryTimeout: 900000, connectionRetryCount: 0,
+  capabilities: {
+    platformName: "iOS", "appium:automationName": "XCUITest", "appium:udid": UDID, "appium:bundleId": BUNDLE_ID,
+    "appium:noReset": true, "appium:newCommandTimeout": 900, "appium:wdaLaunchTimeout": 300000, "appium:simulatorStartupTimeout": 600000,
+    "appium:waitForIdleTimeout": 0,
+    ...(WDA_APP ? { "appium:usePreinstalledWDA": true, "appium:prebuiltWDAPath": WDA_APP } : {}),
+  },
+});
+// The hand never stops moving, so never wait for the screen to be still.
+await driver.updateSettings({ waitForIdleTimeout: 0, animationCoolOffTimeout: 0, snapshotMaxDepth: 80 });
+const win = await driver.getWindowRect();
+log("session ready", JSON.stringify(win));
+
+let n = 1;
+async function shot(name, wait = 400) {
+  await sleep(wait);
+  const file = `${OUT}/${String(n++).padStart(2, "0")}-${name}.png`;
+  try { simctl("io", UDID, "screenshot", file); } catch (e) { log("no shot", name, say(e)); }
+  return file;
+}
+const find = async (sel, timeout = 12000) => {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const el = await driver.$(sel).catch(() => null);
+    if (el && !el.error && (await el.isExisting().catch(() => false))) return el;
+    if (Date.now() > end) return null;
+    await sleep(250);
+  }
+};
+const see = async (id, timeout = 15000) => { const el = await find(`~${id}`, timeout); if (!el) throw new Error(`never saw ${id}`); return el; };
+const has = async (id, timeout = 1500) => !!(await find(`~${id}`, timeout));
+const tap = async (id, timeout = 12000) => { const el = await see(id, timeout); await el.click(); await sleep(450); log("tapped", id); };
+const read = async (id, what = "label", timeout = 6000) => { const el = await find(`~${id}`, timeout); return el ? String((await el.getAttribute(what).catch(() => "")) ?? "") : ""; };
+const attr = (tag, k) => new RegExp(`\\b${k}="([^"]*)"`).exec(tag)?.[1] ?? "";
+const plain = (s) => s.replace(/&amp;/g, "&").replace(/&#10;/g, " ").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+async function tree(name) {
+  const xml = await driver.getPageSource();
+  if (name) fs.writeFileSync(`${OUT}/${name}.xml`, xml);
+  return [...xml.matchAll(/<XCUIElementType(\w+)\b([^>]*)>/g)].map(([, type, t]) => ({ type, name: plain(attr(t, "name")), label: plain(attr(t, "label")), value: plain(attr(t, "value")), visible: attr(t, "visible") === "true", x: +attr(t, "x"), y: +attr(t, "y"), w: +attr(t, "width"), h: +attr(t, "height") }));
+}
+async function drag(up = true, far = 0.4) {
+  const x = Math.round(win.width / 2), a = Math.round(win.height * (up ? 0.65 : 0.35)), b = Math.round(a + win.height * far * (up ? -1 : 1));
+  await driver.performActions([{ type: "pointer", id: "f", parameters: { pointerType: "touch" }, actions: [{ type: "pointerMove", duration: 0, x, y: a }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 80 }, { type: "pointerMove", duration: 350, x, y: b }, { type: "pause", duration: 120 }, { type: "pointerUp", button: 0 }] }]);
+  await driver.releaseActions().catch(() => {}); await sleep(400);
+}
+/** Scrolls until the thing is well on the screen, then taps it. */
+async function reach(id) {
+  for (let i = 0; i < 9; i++) {
+    const el = await find(`~${id}`, i ? 600 : 6000);
+    const r = el ? await driver.getElementRect(el.elementId).catch(() => null) : null;
+    if (r && r.y > 50 && r.y + r.height < win.height * 0.82) return el;
+    await drag(!(r && r.y <= 50), 0.32);
+  }
+  return see(id, 500);
+}
+const seconds = (s) => { const m = /(\d+):(\d+) of/.exec(s); return m ? +m[1] * 60 + +m[2] : NaN; };
+const place = async () => seconds(await read("player-scrubber", "value"));
+/** How fast the song moves, against the clock on the wall. */
+async function pace(ms = 9000) {
+  const a = await place(), t = Date.now(); await sleep(ms); const b = await place(), dt = (Date.now() - t) / 1000;
+  return { from: a, to: b, rate: Math.round(((b - a) / dt) * 100) / 100 };
+}
+/** Share of pixels that changed between two pictures, in a band of the screen. */
+function moved(a, b, y0, y1) {
+  const p = PNG.sync.read(fs.readFileSync(a)), q = PNG.sync.read(fs.readFileSync(b));
+  let diff = 0, all = 0;
+  for (let y = Math.round(p.height * y0); y < p.height * y1; y += 3) for (let x = 0; x < p.width; x += 3) { const i = (y * p.width + x) * 4; all++; if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) diff++; }
+  return Math.round((diff / all) * 1000) / 10;
+}
+let sound = null;
+const hush = () => { sound?.kill("SIGKILL"); sound = null; };
+const playOut = (file) => { hush(); sound = spawn("afplay", [`${FILES}/${file}`], { stdio: "ignore" }); };
+
+async function alert(want, name, timeout = 6000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const buttons = await driver.execute("mobile: alert", { action: "getButtons" }).catch(() => null);
+    if (Array.isArray(buttons) && buttons.length) {
+      const text = await driver.getAlertText().catch(() => "");
+      await shot(name, 100);
+      const b = buttons.find((x) => want.test(x)) ?? buttons.at(-1);
+      await driver.execute("mobile: alert", { action: "accept", buttonLabel: b }).catch((e) => log("alert", say(e)));
+      await sleep(700);
+      return { text: text.replace(/\s+/g, " "), buttons, pressed: b };
+    }
+    await sleep(300);
+  }
+  return null;
+}
+async function audit(screen) {
+  try {
+    const found = await driver.execute("mobile: performAccessibilityAudit", { auditTypes: ["XCUIAccessibilityAuditTypeSufficientElementDescription", "XCUIAccessibilityAuditTypeHitRegion", "XCUIAccessibilityAuditTypeTextClipped", "XCUIAccessibilityAuditTypeContrast", "XCUIAccessibilityAuditTypeElementDetection"] });
+    (facts.audit ??= {})[screen] = (found ?? []).map((f) => `${f.compactDescription} | ${String(f.element ?? f.elementDescription ?? "").slice(0, 160)}`);
+    note(`accessibility ${screen}`, `${(found ?? []).length} remarks`);
+  } catch (e) { note(`accessibility ${screen}`, `audit failed: ${say(e)}`); }
+}
+const launch = async () => { simctl("launch", "--terminate-running-process", UDID, BUNDLE_ID); await sleep(1200); };
+async function home() {
+  hush();
+  if (!(await has("tab-songs", 1000))) await launch();
+  await tap("tab-songs"); await see("songs");
+}
+async function pickFile(word) {
+  const cell = pred(`type == "XCUIElementTypeCell" AND (label CONTAINS "${word}" OR name CONTAINS "${word}")`);
+  const end = Date.now() + 60000;
+  while (Date.now() < end) {
+    const c = await find(cell, 700);
+    if (c) {
+      await c.click(); await sleep(700);
+      const open = await find(pred('type == "XCUIElementTypeButton" AND label == "Open" AND enabled == 1'), 400);
+      if (open) await open.click();
+      return;
+    }
+    const here = await find(pred('type == "XCUIElementTypeCell" AND (label BEGINSWITH "On My iPhone" OR name CONTAINS "On My iPhone")'), 400);
+    if (here) { await here.click(); await sleep(900); continue; }
+    const browse = await find(pred('type == "XCUIElementTypeButton" AND label == "Browse"'), 400);
+    if (browse) await browse.click();
+    await sleep(900);
+  }
+  await tree(`picker-${word.replace(/\W/g, "")}`);
+  throw new Error(`the Files picker never showed ${word}`);
+}
+/** Opens the listening screen and hands it a file. */
+async function giveFile(word) {
+  await tap("tab-listen");
+  const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000);
+  if (a) facts.microphone = a;
+  await tap("listen-file"); await sleep(1200);
+  await pickFile(word);
+}
+/** Bar by bar, what the chart says. */
+async function chart() {
+  if (!(await has("chart", 800))) await tap("player-face");
+  await see("chart");
+  const all = (await tree()).filter((e) => /^chart-\d+-/.test(e.name)).map((e) => e.label);
+  await tap("player-face");
+  return [...new Set(all)];
+}
+const alike = (a, b) => { const s = new Set(b); return Math.round((a.filter((x) => s.has(x)).length / Math.max(1, a.length, b.length)) * 100); };
+async function openSample(id) { const el = await reach(`sample-sample-${id}`); await el.click(); await see("player"); await sleep(900); }
+
+let plan = {
+  async onboarding() {
+    await see("welcome", 60000); await shot("welcome", 1500); await audit("welcome");
+    await tap("welcome-start"); await see("onb-instrument"); await shot("onb-instrument", 700);
+    await tap("onb-instrument-next"); await see("onb-hand"); await tap("skin-s5"); await shot("onb-hand", 900);
+    await tap("onb-hand-next"); await see("onb-level"); await tap("level-some"); await shot("onb-level");
+    await tap("onb-level-next"); await see("onb-try"); const a = await shot("onb-try", 900);
+    await tap("try-play"); const b = await shot("onb-try-playing", 2500);
+    check("the first song plays", (await read("try-play")) === "Pause", await read("try-play"));
+    check("the hand moves in onboarding", moved(a, b, 0.25, 0.85) > 1, `${moved(a, b, 0.25, 0.85)}% of the picture changed`);
+    await tap("onb-try-next"); await see("paywall"); await shot("paywall-first", 1200);
+  },
+  async paywall() {
+    if (!(await has("paywall", 800))) { await home(); await tap("tab-you"); await tap("you-plus"); await see("paywall"); }
+    facts.paywall = { buy: await read("paywall-buy"), note: await read("paywall-no-prices", "label", 800), plans: (await tree("paywall")).filter((e) => /^plan-/.test(e.name)).map((e) => e.label) };
+    note("paywall says", JSON.stringify(facts.paywall));
+    await audit("paywall");
+    // There is no App Store account here, so nothing can be bought: this is about how it fails.
+    await tap("paywall-buy"); const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 9000);
+    const toast = (await tree()).find((e) => e.name === "toast" || /App Store|try again|couldn.t|can.t/i.test(e.label))?.label ?? "";
+    await shot("paywall-after-buy", 100);
+    facts.buy = { asked, toast }; note("buying without a store", JSON.stringify(facts.buy));
+    check("the paywall survives a failed purchase", await has("paywall", 2000));
+    await tap("paywall-not-now"); await see("songs"); await shot("songs-empty", 900); await audit("songs");
+    check("a new person sees the empty shelf", await has("songs-empty"));
+  },
+  async player() {
+    await home(); await openSample("porch-light"); const a = await shot("player");
+    facts.porch = await chart();
+    check("the sample's chart shows", facts.porch.length > 30, `${facts.porch.length} chords`);
+    await tap("player-play"); const p = await pace(); const b = await shot("player-playing", 0);
+    check("a song plays at its own speed", p.rate > 0.85 && p.rate < 1.15, JSON.stringify(p));
+    check("the hand moves in the player", moved(a, b, 0.2, 0.7) > 1, `${moved(a, b, 0.2, 0.7)}% changed`);
+    for (let i = 0; i < 3; i++) await shot(`player-moving-${i}`, 250);
+    await tap("player-face"); await shot("player-chart", 900); await audit("chart"); await tap("player-face");
+    await tap("player-speed"); await see("practice-sheet"); await tap("speed-70"); await shot("practice"); await tap("practice-sheet-close");
+    if ((await read("player-play")) !== "Pause") await tap("player-play");
+    const s = await pace(10000); check("70% speed is 70%", s.rate > 0.58 && s.rate < 0.82, JSON.stringify(s));
+    await tap("player-speed"); await tap("speed-100"); await tap("practice-sheet-close");
+    await tap("player-loop"); await sleep(600); const looped = await read("player-loop"); await shot("player-loop");
+    const seen = []; for (let i = 0; i < 9; i++) { seen.push(await place()); await sleep(1500); }
+    check("a loop goes round", seen.some((x, i) => i && x < seen[i - 1]), `${looped}; places ${seen.join(" ")}`);
+    await tap("player-loop"); await audit("player");
+    // Out of the app and back, still playing or cleanly paused.
+    if ((await read("player-play")) === "Pause") await tap("player-play");
+    const r = await driver.getElementRect((await see("player-scrubber")).elementId);
+    await driver.execute("mobile: tap", { x: r.x + r.width * 0.97, y: r.y + r.height / 2 }); await sleep(700);
+    const near = await place(); await tap("player-play");
+    check("the end of the song is noticed", await has("player-ending", 15000), `jumped to ${near}s`); await shot("player-ending", 700);
+    if (await has("ending-done", 500)) await tap("ending-done");
+  },
+  async ways() {
+    await home(); await openSample("blue-hour"); facts.blue = await chart();
+    await tap("player-how"); await see("play-sheet"); await shot("how");
+    for (const i of ["piano", "ukulele", "bass", "guitar"]) {
+      await tap(`instrument-${i}`); await tap("play-sheet-close"); await tap("player-play"); await shot(`player-${i}`, 2600); await tap("player-play");
+      await tap("player-how"); await see("play-sheet");
+    }
+    await tap("capo-up"); await tap("capo-up"); await tap("key-up"); await shot("how-capo-key"); await tap("play-sheet-close"); await shot("player-capo", 700);
+    await tap("player-how"); await tap("capo-down"); await tap("capo-down"); await tap("key-down"); await tap("play-sheet-close");
+    await tap("player-now"); await see("fix-sheet"); await shot("fix"); await audit("fix"); const was = await read("player-now");
+    await tap("fix-root-1"); await tap("fix-here"); await sleep(600); const now = await read("player-now");
+    check("a chord can be put right", now !== was && /D flat|C sharp|D♭|C♯/i.test(now), `${was} → ${now}`); await shot("fixed", 100);
+    await tap("player-menu"); await see("menu-sheet"); await shot("menu"); await tap("menu-share"); await sleep(2500); await shot("share", 0);
+    const sheet = (await tree()).some((e) => /ActivityListView|Copy|Save to Files/.test(e.name + e.label)); check("the share sheet opens", sheet);
+    const close = await find(pred('type == "XCUIElementTypeButton" AND (label == "Close" OR name == "header.closeButton")'), 1500); if (close) await close.click(); else await launch();
+  },
+  async file() {
+    await home(); if (!facts.blue) { await openSample("blue-hour"); facts.blue = await chart(); await tap("player-close"); }
+    const free = await read("songs-free");
+    await giveFile("Blue Hour"); const t = Date.now();
+    await see("writing", 15000); await shot("writing", 100); let m = 0;
+    while (!(await has("keep", 300)) && Date.now() - t < 240000) { if (m < 4) { await shot(`writing-${++m}`, 700); } else await sleep(500); if (await has("writing-trouble", 100)) { await shot("writing-trouble"); break; } }
+    facts.wrote = Math.round((Date.now() - t) / 100) / 10;
+    check("a file is written down", await has("keep", 1000), `76 seconds of music in ${facts.wrote}s`);
+    facts.keep = await read("keep-summary"); await shot("keep", 700); await audit("keep");
+    const title = await read("keep-title", "value"), by = await read("keep-by", "value");
+    check("the file's name fills in the song", title === "Blue Hour" && by === "The Neighbours", `${title} / ${by}`);
+    await tap("keep-save"); await see("player"); await sleep(900);
+    const mine = await chart(), same = alike(mine, facts.blue); facts.mine = mine;
+    check("the phone writes the same chart as the desk", same >= 90, `${same}% of bars agree; ${facts.keep}; free before: ${free || "3 (not shown)"}`);
+    await tap("player-play"); const p = await pace(7000); await shot("player-own", 0);
+    check("the kept sound plays", p.rate > 0.8 && p.rate < 1.2, JSON.stringify(p));
+  },
+  async mic() {
+    await home(); await openSample("tin-roof"); facts.tin = await chart(); await tap("player-close");
+    await tap("tab-listen"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
+    if (facts.microphone) note("the microphone question", facts.microphone.text);
+    if (await has("listen-problem", 600)) { await shot("listen-problem"); throw new Error("the microphone would not start"); }
+    await see("listen"); await shot("listen-start", 300); playOut("Tin Roof.m4a");
+    const heard = [];
+    for (let i = 0; i < 11; i++) { await sleep(2600); const words = (await tree()).filter((e) => e.visible && /major|minor|seventh|^[A-G][♯♭]?\w{0,4}$/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); heard.push(words[0] ?? "-"); if (i === 3 || i === 8) await shot(`listen-hearing-${i}`, 0); }
+    facts.live = heard; const time = await read("listen-time"); await audit("listen");
+    check("the microphone runs", seconds(`${time} of`) >= 20, `clock ${time}`);
+    check("chords show while it listens", new Set(heard.filter((x) => x !== "-")).size >= 2, heard.join(", "));
+    await tap("listen-stop"); hush();
+    await see("writing", 15000); const t = Date.now();
+    while (!(await has("keep", 400)) && Date.now() - t < 180000) { if (await has("writing-trouble", 100)) { await shot("mic-trouble"); throw new Error(`could not write what it heard: ${(await tree()).filter((e) => e.type === "StaticText").map((e) => e.label).join(" / ")}`); } }
+    facts.micKeep = await read("keep-summary"); await shot("mic-keep");
+    const f = await see("keep-title"); await f.click(); await sleep(700); await shot("keep-typing", 500); await f.setValue("From the air\n"); await sleep(500);
+    await tap("keep-save"); await see("player", 40000); await shot("mic-player", 900);
+    const mine = await chart(); facts.air = mine; const words = (l) => new Set(l.map((x) => x.replace(/^Bar \d+, /, ""))); const w = words(mine), s = words(facts.tin);
+    check("what it heard is the song that played", [...w].filter((x) => s.has(x)).length >= 3, `heard ${[...w].join(", ")}; the song has ${[...s].join(", ")}`);
+    await tap("player-play"); const p = await pace(7000); check("its own recording plays back", p.rate > 0.8 && p.rate < 1.2, JSON.stringify(p));
+  },
+  async trouble() {
+    for (const [word, want] of [["Too Short", /too short/i], ["Silence", /No chords|too short/i], ["Very Long", /ten minutes/i], ["Broken", /can.t be opened/i]]) {
+      await home(); await giveFile(word);
+      const ok = await has("writing-trouble", 60000); const words = ok ? (await tree()).filter((e) => e.type === "StaticText").map((e) => e.label) : [];
+      await shot(`trouble-${word.replace(" ", "-").toLowerCase()}`);
+      check(`${word} is refused kindly`, want.test(words.join(" ")), words[0] ?? "nothing shown"); if (ok) await tap("trouble-home");
+    }
+  },
+  async tuner() {
+    await home(); await tap("tab-tuner"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
+    await see("tuner"); await tap("tuner-guitar"); await shot("tuner"); await audit("tuner");
+    playOut("tone-a.wav"); await sleep(3500); const good = [await read("tuner-note"), await read("tuner-word")]; await shot("tuner-in-tune", 0); hush();
+    check("an A string reads A, in tune", good[0] === "A" && /in tune/i.test(good[1]), good.join(", "));
+    await sleep(1500); playOut("tone-sharp.wav"); await sleep(3500); const sharp = [await read("tuner-note"), await read("tuner-word")]; await shot("tuner-sharp", 0); hush();
+    check("a sharp A says loosen it", sharp[0] === "A" && /loosen/i.test(sharp[1]), sharp.join(", "));
+  },
+  async tabs() {
+    await home(); await tap("tab-chords"); await see("chords"); await shot("chords", 700); await audit("chords");
+    await (await reach("chords-pick-root-5")).click(); await (await reach("chords-pick-kind-min7")).click(); await drag(false, 0.4); await drag(false, 0.4); await shot("chords-fm7", 700);
+    await tap("chords-hear"); for (const i of ["ukulele", "piano", "bass", "guitar"]) { await tap(`chords-instrument-${i}`); await shot(`chords-${i}`, 800); }
+    await tap("tab-you"); await see("you"); await shot("you"); await audit("you"); facts.you = [await read("stat-days"), await read("stat-minutes"), await read("stat-songs")];
+    await (await reach("you-setup")).click(); await see("setup"); await shot("setup", 700); await tap("setup-back");
+    await (await reach("you-privacy")).click(); await see("privacy"); await shot("privacy", 700); await tap("privacy-back");
+    await (await reach("you-credits")).click(); await see("credits"); await shot("credits", 700); await tap("credits-back");
+    await (await reach("you-restore")).click(); const asked = await alert(/cancel|not now|ok/i, "restore-system", 6000); facts.restore = { asked, toast: (await tree()).find((e) => e.name === "toast")?.label ?? "" }; await shot("you-restored", 100); note("restoring without a store", JSON.stringify(facts.restore));
+  },
+  async limit() {
+    await home(); facts.freeBefore = await read("songs-free"); note("free songs", facts.freeBefore); await shot("songs", 500);
+    for (let i = 0; i < 3 && !/used/.test(await read("songs-free")); i++) {
+      await giveFile("Tin Roof"); if (!(await has("keep", 120000))) throw new Error("the song was not written"); await tap("keep-save"); await see("player", 30000); await tap("player-close"); await see("songs");
+    }
+    check("the free songs run out", /used/.test(await read("songs-free")), await read("songs-free")); await shot("songs-used-up", 500);
+    await tap("tab-listen"); await tap("listen-file"); check("then the paywall comes up", await has("paywall", 6000)); await shot("paywall-songs", 700);
+    await tap("paywall-not-now");
+  },
+  async again() {
+    await home(); const before = (await tree()).filter((e) => /^song-/.test(e.name)).map((e) => e.label);
+    simctl("terminate", UDID, BUNDLE_ID); await sleep(1500); const t = Date.now(); simctl("launch", UDID, BUNDLE_ID); await see("songs", 60000); facts.coldStart = Math.round((Date.now() - t) / 100) / 10;
+    await sleep(800); const after = (await tree()).filter((e) => /^song-/.test(e.name)).map((e) => e.label);
+    check("songs are still there after a restart", before.length > 0 && before.join() === after.join(), `${after.join("; ")} (${facts.coldStart}s to open)`);
+    const first = (await tree()).find((e) => /^song-/.test(e.name)); await tap(first.name); await see("player"); await tap("player-play"); const p = await pace(6000);
+    check("a kept song plays after a restart", p.rate > 0.8 && p.rate < 1.2, JSON.stringify(p));
+    await driver.execute("mobile: backgroundApp", { seconds: 4 }); await sleep(1200); check("it comes back from the background", await has("player", 5000), await read("player-play")); await shot("back-again", 300);
+    await tap("player-menu"); await tap("menu-delete"); await see("songs"); await sleep(800); const left = (await tree()).filter((e) => /^song-/.test(e.name)).length;
+    check("a song can be deleted", left === after.length - 1, `${after.length} → ${left}`);
+  },
+  async denied() {
+    await home(); simctl("privacy", UDID, "revoke", "microphone", BUNDLE_ID); await launch(); await see("tab-listen", 30000); await tap("tab-listen");
+    const a = await alert(/Don.t Allow|Don’t Allow/, "microphone-again", 4000); check("without a microphone it says what to do", await has("listen-problem", 6000), a?.pressed ?? ""); await shot("listen-problem", 500);
+    if (await has("listen-close", 500)) await tap("listen-close"); else await launch();
+    await tap("tab-tuner"); await shot("tuner-problem", 1200); check("so does the tuner", await has("tuner-problem", 3000));
+  },
+  async bigText() {
+    simctl("ui", UDID, "content_size", "accessibility-extra-extra-extra-large"); await launch(); await see("songs", 30000); await shot("big-songs", 900);
+    await openSample("porch-light"); await shot("big-player"); await tap("player-speed"); await shot("big-practice"); await tap("practice-sheet-close"); await tap("player-how"); await shot("big-how"); await tap("play-sheet-close"); await tap("player-close");
+    for (const t of ["chords", "tuner", "you"]) { await tap(`tab-${t}`); await shot(`big-${t}`, 900); }
+    await tap("you-plus"); await see("paywall"); await shot("big-paywall", 900);
+    simctl("ui", UDID, "content_size", "large"); await launch();
+  },
+};
+
+try {
+  for (const [name, run] of Object.entries(plan)) {
+    if (only.length && name !== "onboarding" && !only.includes(name)) continue;
+    log(`— ${name}`);
+    const t = Date.now();
+    try { await run(); } catch (e) {
+      put("FAIL", `step ${name}`, say(e)); await shot(`broke-${name}`, 0); await tree(`broke-${name}`).catch(() => {});
+      hush(); try { await launch(); } catch {}
+    }
+    log(`— ${name} took ${((Date.now() - t) / 1000).toFixed(0)}s`);
+  }
+} finally {
+  hush(); save();
+  const f = results.filter((r) => r.kind === "FAIL").length;
+  console.log(`TOTAL ${results.filter((r) => r.kind === "PASS").length} passed, ${f} failed`);
+  await driver.deleteSession().catch(() => {});
+  process.exitCode = f ? 1 : 0;
+}
