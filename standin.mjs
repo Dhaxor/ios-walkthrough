@@ -14,11 +14,11 @@ function Player(el, o){ var me=this; if(typeof el==="string") el=document.getEle
   var f=document.createElement("iframe"); f.id=el.id; f.allow="autoplay; encrypted-media"; f.width=o.width||640; f.height=o.height||360;
   f.src=(o.host||"https://www.youtube.com")+"/embed/"+o.videoId+"?origin="+encodeURIComponent((o.playerVars||{}).origin||"")+"&start="+((o.playerVars||{}).start||0); el.replaceWith(f);
   me.i={t:0,s:-1,r:1,d:0}; var ev=o.events||{};
-  window.addEventListener("message",function(m){ if(m.source!==f.contentWindow) return; var x=m.data; var was=me.i; me.i=x.i||me.i;
+  window.addEventListener("message",function(m){ if(m.source!==f.contentWindow) return; var x=m.data; var was=me.i; if(x.i){me.i=x.i;me.at=Date.now()}
     if(x.k==="ready"&&ev.onReady) ev.onReady({target:me}); if(x.i&&x.i.s!==was.s&&ev.onStateChange) ev.onStateChange({target:me,data:x.i.s}); if(x.i&&x.i.r!==was.r&&ev.onPlaybackRateChange) ev.onPlaybackRateChange({target:me,data:x.i.r}); });
   me.tell=function(k,v){ f.contentWindow.postMessage({k:k,v:v},"*"); }; me.f=f; }
 Player.prototype={ playVideo:function(){this.tell("play")}, pauseVideo:function(){this.tell("pause")}, seekTo:function(t){this.tell("seek",t)}, setPlaybackRate:function(r){this.tell("rate",r)},
-  getCurrentTime:function(){return this.i.t}, getPlayerState:function(){return this.i.s}, getPlaybackRate:function(){return this.i.r}, getDuration:function(){return this.i.d}, getIframe:function(){return this.f} };
+  /* like the real one: between its frame's messages the clock runs on by itself */ getCurrentTime:function(){return this.i.s===1?Math.min(this.i.d||1e9,this.i.t+(Date.now()-this.at)/1000*this.i.r):this.i.t}, getPlayerState:function(){return this.i.s}, getPlaybackRate:function(){return this.i.r}, getDuration:function(){return this.i.d}, getIframe:function(){return this.f} };
 window.YT={Player:Player,PlayerState:{ENDED:0,PLAYING:1,PAUSED:2,BUFFERING:3,CUED:5}}; setTimeout(function(){window.onYouTubeIframeAPIReady&&window.onYouTubeIframeAPIReady()},0); })();`;
 
 export const frame = `<!doctype html><meta name="viewport" content="width=device-width"><style>html,body{margin:0;height:100%;background:#234}canvas{width:100%;height:100%;display:block}</style><canvas id="c" width="640" height="360"></canvas><audio id="a" src="/standin-song" preload="auto" playsinline></audio><script>
@@ -28,7 +28,7 @@ function log(m){fetch("/standin-log",{method:"POST",body:m}).catch(function(){})
 a.onplaying=function(){s=1;up();log("playing "+a.currentTime.toFixed(2))};a.onpause=function(){if(!a.ended){s=2;up();log("paused "+a.currentTime.toFixed(2))}};a.onended=function(){s=0;up();log("ended")};a.onwaiting=function(){s=3;up()};a.onerror=function(){log("audio error "+(a.error&&a.error.code))};
 onmessage=function(m){var x=m.data;log("asked "+x.k+" "+(x.v===undefined?"":x.v));if(x.k==="play")a.play().catch(function(e){log("play refused "+e.name)});if(x.k==="pause")a.pause();if(x.k==="seek")a.currentTime=x.v;if(x.k==="rate"){a.preservesPitch=true;a.playbackRate=x.v;up()}};
 var start=+(new URLSearchParams(location.search).get("start")||0);a.onloadedmetadata=function(){if(start)a.currentTime=start;up("ready");log("ready "+a.duration.toFixed(2))};
-setInterval(up,250);(function draw(){var t=a.currentTime;g.fillStyle="hsl("+(t*40%360)+",60%,40%)";g.fillRect(0,0,640,360);g.fillStyle="#fff";for(var k=0;k<8;k++)g.fillRect(((t*90+k*100)%800)-60,60+k*30,60,24);g.font="48px sans-serif";g.fillText("stand-in "+t.toFixed(1),190,60);requestAnimationFrame(draw)})();
+setInterval(up,250);var sec=-1;setInterval(function(){if(s===1&&Math.floor(a.currentTime)!==sec){sec=Math.floor(a.currentTime);log("at "+a.currentTime.toFixed(2))}},50);(function draw(){var t=a.currentTime;g.fillStyle="hsl("+(t*40%360)+",60%,40%)";g.fillRect(0,0,640,360);g.fillStyle="#fff";for(var k=0;k<8;k++)g.fillRect(((t*90+k*100)%800)-60,60+k*30,60,24);g.font="48px sans-serif";g.fillText("stand-in "+t.toFixed(1),190,60);requestAnimationFrame(draw)})();
 </script>`;
 
 /** Starts it, and points YouTube's two names at this Mac and the simulator's trust at it. */
@@ -54,7 +54,7 @@ export async function standIn({ udid, song, title, by }) {
   });
   await new Promise((ok, no) => { server.once("error", no); server.listen(443, "::", ok); });
   sh(`sudo cp /etc/hosts ${dir}/hosts.before && printf '${NAMES.map((n) => `127.0.0.1 ${n}\\n::1 ${n}\\n`).join("")}' | sudo tee -a /etc/hosts > /dev/null && sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder`);
-  return { log, stop() { sh(`sudo cp ${dir}/hosts.before /etc/hosts && sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder`); server.closeAllConnections?.(); server.close(); } };
+  return { log, mark: (x) => log.push(`${((Date.now() - t0) / 1000).toFixed(1)} ${x}`), stop() { sh(`sudo cp ${dir}/hosts.before /etc/hosts && sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder`); server.closeAllConnections?.(); server.close(); } };
 }
 
 /** The control: YouTube's real player on a bare page of ours, in the simulator's own Safari. */
