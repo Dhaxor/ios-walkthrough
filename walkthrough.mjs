@@ -95,6 +95,10 @@ async function goTo(part) {
 }
 /** A message on the screen that says this. */
 const said = async (word, timeout = 6000) => { const el = await find(pred(`type == "XCUIElementTypeStaticText" AND label CONTAINS "${word}"`), timeout); return el ? String(await el.getAttribute("label").catch(() => "")) : ""; };
+/** The app's own short message, wherever it is shown. It leaves after a few seconds, so it is looked for at once. */
+const toastSays = async (timeout = 6000) => read("toast", "label", timeout);
+/** How far down the screen a text stands: a page that opened part way down has it too high. */
+const topOf = async (label) => { const el = await find(pred(`type == "XCUIElementTypeStaticText" AND label == "${label}"`), 4000); return el ? Math.round((await el.getLocation()).y) : -1; };
 /** The free songs are counted in the phone's keychain: an empty one is a new phone. */
 async function freshSongs() { hush(); simctl("terminate", UDID, BUNDLE_ID); simctl("keychain", UDID, "reset"); await launch(); await see("songs", 60000); }
 /** Shuts the system's share sheet the way a thumb would: a tap above it. */
@@ -224,9 +228,8 @@ let plan = {
     await audit("paywall");
     // There is no App Store account here, so nothing can be bought: this is about how it fails.
     await (await see("paywall-buy")).click();
-    for (let i = 0; i < 5; i++) await shot(`paywall-buying-${i}`, 150);
-    // The message is only up for a few seconds, so it is looked for at once, and a system question after it.
-    const toast = await said("charged", 5000); const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 5000);
+    const toast = await toastSays(8000); await shot("paywall-message", 0);
+    const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 5000);
     await shot("paywall-after-buy", 100);
     facts.buy = { asked, toast }; note("buying without a store", JSON.stringify(facts.buy));
     check("a purchase that can't happen says so", /weren.t charged/.test(toast) || !!asked, toast || JSON.stringify(asked));
@@ -299,6 +302,7 @@ let plan = {
     facts.wrote = Math.round((Date.now() - t) / 100) / 10;
     check("a file is written down", await has("keep", 1000), `76 seconds of music in ${facts.wrote}s`);
     facts.keep = await read("keep-summary"); await shot("keep", 700); await audit("keep");
+    { const y = await topOf("Got it"); check("the page after a song opens at its top", y > 50, `"Got it" stands at ${y}`); }
     const title = await read("keep-title", "value"), by = await read("keep-by", "value");
     check("the file's name fills in the song", title === "Blue Hour" && by === "The Neighbours", `${title} / ${by}`);
     await tap("keep-save"); await see("player"); await sleep(900);
@@ -312,16 +316,22 @@ let plan = {
     await tap("tab-listen"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
     if (facts.microphone) note("the microphone question", facts.microphone.text);
     if (await has("listen-problem", 600)) { await shot("listen-problem"); throw new Error("the microphone would not start"); }
-    await see("listen"); await shot("listen-start", 300); playOut("Tin Roof.m4a");
+    await see("listen"); await shot("listen-start", 300); hush(); await sleep(11000);
+    // Eleven seconds of nothing: it has to say so, on a page that covers everything else, and go on listening.
+    await tap("listen-stop"); const silent = await toastSays(9000); await shot("listen-silence", 0); check("silence is answered with a message", /silence/i.test(silent), silent || "no message");
+    await sleep(3000); playOut("Tin Roof.m4a");
     const heard = [];
     for (let i = 0; i < 11; i++) { await sleep(2600); const words = (await tree()).filter((e) => e.visible && /major|minor|seventh|^[A-G][♯♭]?\w{0,4}$/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); heard.push(words[0] ?? "-"); if (i === 3 || i === 8) await shot(`listen-hearing-${i}`, 0); }
     facts.live = heard; const time = await read("listen-time"); await audit("listen");
     check("the microphone runs", seconds(`${time} of`) >= 20, `clock ${time}`);
     check("chords show while it listens", new Set(heard.filter((x) => x !== "-")).size >= 2, heard.join(", "));
-    await tap("listen-stop"); hush();
-    await see("writing", 15000); const t = Date.now();
+    // The song has 48 seconds. Once it is over the chord should leave the screen by itself.
+    hush(); await sleep(9000); const still = (await tree()).filter((e) => e.visible && /major|minor|seventh/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); await shot("listen-after", 0);
+    check("the live chord leaves when the music stops", !still.length, still.join(", ") || "nothing left");
+    await tap("listen-stop"); await see("writing", 15000); const t = Date.now();
     while (!(await has("keep", 400)) && Date.now() - t < 180000) { if (await has("writing-trouble", 100)) { await shot("mic-trouble"); throw new Error(`could not write what it heard: ${(await tree()).filter((e) => e.type === "StaticText").map((e) => e.label).join(" / ")}`); } }
     facts.micKeep = await read("keep-summary"); await shot("mic-keep");
+    { const y = await topOf("Got it"); check("the page after listening opens at its top", y > 50, `"Got it" stands at ${y}`); }
     const f = await see("keep-title"); await f.click(); await sleep(700); await shot("keep-typing", 500); await f.setValue("From the air\n"); await sleep(500);
     await tap("keep-save"); await see("player", 40000); await shot("mic-player", 900);
     const mine = await chart(); facts.air = mine; const words = (l) => new Set(l.map((x) => x.replace(/^Bar \d+, /, ""))); const w = words(mine), s = words(facts.tin);
@@ -398,7 +408,9 @@ let plan = {
   async standin() {
     if (!facts.blue) { await home(); await openSample("blue-hour"); facts.blue = await chart(); await tap("player-close"); }
     await freshSongs(); simctl("terminate", UDID, BUNDLE_ID);
-    const st = await standIn({ udid: UDID, song: `${FILES}/03 - The Neighbours - Blue Hour.m4a`, title: "The Neighbours - Blue Hour (Official Video)", by: "The Neighbours" });
+    const st = await standIn({ udid: UDID, song: `${FILES}/03 - The Neighbours - Blue Hour.m4a`, title: "The Neighbours - Blue Hour (Official Video)", by: "The Neighbours",
+      // Nothing the simulator plays reaches this Mac's loopback, so the Mac plays the same song the moment the video starts.
+      sound: (on) => (on ? playOut("03 - The Neighbours - Blue Hour.m4a") : hush()) });
     try {
       await launch(); await home(); await tap("songs-video"); await see("video-find");
       const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);

@@ -9,4 +9,8 @@ logs leave the machine encrypted with the `RESULTS_KEY` secret.
 - `sounds.py` makes the test sounds.
 - `standin.mjs` stands in for YouTube's player. YouTube asks GitHub's machines to
   sign in ("confirm you're not a bot", error 150), so its real player never plays here.
-- The repository variable `STEPS` limits a run to the steps named in it.
+- Nothing the simulator plays reaches the loopback, so the Mac plays the stand-in's
+  song itself the moment the video starts. The `loopback` step measures where each
+  sound goes; it is only worth running after a change to the sound setup.
+- Each phone's tour runs in two halves side by side (`steps` in the workflow). The
+  repository variable `STEPS`, if set, replaces both with the steps named in it.

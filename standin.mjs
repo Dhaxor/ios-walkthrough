@@ -32,7 +32,7 @@ setInterval(up,250);var sec=-1;setInterval(function(){if(s===1&&Math.floor(a.cur
 </script>`;
 
 /** Starts it, and points YouTube's two names at this Mac and the simulator's trust at it. */
-export async function standIn({ udid, song, title, by }) {
+export async function standIn({ udid, song, title, by, sound }) {
   const dir = "work/standin", log = [], t0 = Date.now(); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(`${dir}/leaf.ext`, `subjectAltName=${NAMES.map((n) => `DNS:${n}`).join(",")}\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n`);
   fs.writeFileSync(`${dir}/ca.cnf`, "[req]\ndistinguished_name=dn\nx509_extensions=ca\nprompt=no\n[dn]\nCN=Walkthrough stand-in\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n");
@@ -40,7 +40,7 @@ export async function standIn({ udid, song, title, by }) {
   execFileSync("xcrun", ["simctl", "keychain", udid, "add-root-cert", `${dir}/ca.pem`]);
   const server = https.createServer({ key: fs.readFileSync(`${dir}/leaf.key`), cert: fs.readFileSync(`${dir}/leaf.pem`) }, (q, r) => {
     const u = new URL(q.url, `https://${q.headers.host}`), send = (type, body, code = 200) => { r.writeHead(code, { "content-type": type, "cache-control": "no-store" }); r.end(body); };
-    if (u.pathname === "/standin-log") { let b = ""; q.on("data", (x) => (b += x)); q.on("end", () => { log.push(`${((Date.now() - t0) / 1000).toFixed(1)} ${b}`); send("text/plain", ""); }); return; }
+    if (u.pathname === "/standin-log") { let b = ""; q.on("data", (x) => (b += x)); q.on("end", () => { if (/^playing 0\.\d/.test(b)) sound?.(true); else if (/^(paused|ended)/.test(b)) sound?.(false); log.push(`${((Date.now() - t0) / 1000).toFixed(1)} ${b}`); send("text/plain", ""); }); return; }
     log.push(`${((Date.now() - t0) / 1000).toFixed(1)} ${q.method} ${u.host}${u.pathname} referer ${q.headers.referer ?? "none"}`);
     if (u.pathname === "/iframe_api") return send("text/javascript", api);
     if (u.pathname.startsWith("/embed/")) return send("text/html", frame);

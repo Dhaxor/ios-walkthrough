@@ -16,8 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { size: large, phone: "iPhone 17 Pro" }
-          - { size: small, phone: "iPhone SE (3rd generation)" }
+          # Two halves of the tour per phone, side by side.
+          - { size: large, half: a, phone: "iPhone 17 Pro", steps: "paywall,player,ways,tools,file,mic,again" }
+          - { size: large, half: b, phone: "iPhone 17 Pro", steps: "trouble,standin,tuner,auditWorks,tabs,limit,denied,bigText" }
+          - { size: small, half: a, phone: "iPhone SE (3rd generation)", steps: "paywall,player,ways,tools,file,mic,again" }
+          - { size: small, half: b, phone: "iPhone SE (3rd generation)", steps: "trouble,standin,tuner,auditWorks,tabs,limit,denied,bigText" }
     steps:
       - uses: actions/checkout@v4
       - name: Walk through the app
@@ -25,17 +28,17 @@ jobs:
           APP_URL: ${{ secrets.APP_URL }}
           PHONE: ${{ matrix.phone }}
           SIZE: ${{ matrix.size }}
-          STEPS: ${{ vars.STEPS }}
+          STEPS: ${{ vars.STEPS || matrix.steps }}
         run: bash run.sh
       - name: Encrypt the results
         if: always()
         env:
           RESULTS_KEY: ${{ secrets.RESULTS_KEY }}
-        run: tar -czf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:RESULTS_KEY -out "results-${{ matrix.size }}.bin"
+        run: tar -czf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:RESULTS_KEY -out "results-${{ matrix.size }}-${{ matrix.half }}.bin"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: results-${{ matrix.size }}
-          path: results-${{ matrix.size }}.bin
+          name: results-${{ matrix.size }}-${{ matrix.half }}
+          path: results-${{ matrix.size }}-${{ matrix.half }}.bin
           retention-days: 3
           compression-level: 0
