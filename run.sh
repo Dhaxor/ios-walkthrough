@@ -54,7 +54,7 @@ for d in "$DATA"/*/; do
   id=$(/usr/libexec/PlistBuddy -c "Print :MCMMetadataIdentifier" "$d/.com.apple.mobile_container_manager.metadata.plist" 2>/dev/null)
   [ "$id" = "group.com.apple.FileProvider.LocalStorage" ] && HERE="$d/File Provider Storage"
 done
-echo "files go to: $HERE"
+echo "files go to: $HERE"; export FILES_DIR="$HERE"
 if [ -n "$HERE" ]; then mkdir -p "$HERE"; for f in "03 - The Neighbours - Blue Hour.m4a" "Porch Light.m4a" "Tin Roof.m4a" "Too Short.wav" "Silence.wav" "Very Long.wav" "Broken.m4a"; do cp "work/files/$f" "$HERE/"; done; ls -la "$HERE"; fi
 sleep 3; xcrun simctl terminate "$UDID" com.apple.DocumentsApp || true
 

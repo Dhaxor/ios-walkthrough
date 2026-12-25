@@ -188,7 +188,7 @@ async function pickFile(word) {
       else await c.click().catch((e) => log("click", say(e)));
       // Copying the file takes a moment, and a second tap would start it over: gone means taken.
       if (go > 3) break;
-      for (const t = Date.now(); Date.now() - t < (go === 1 ? 40000 : 12000); ) {
+      for (const t = Date.now(); Date.now() - t < (go === 1 ? 25000 : 10000); ) {
         const open = await find(pred('type == "XCUIElementTypeButton" AND label == "Open" AND enabled == 1'), 100);
         if (open) await open.click().catch(() => {});
         if (!(await find(cell, 100))) { (facts.picker ??= []).push(`${word}: ${way}`); log("the picker took", way); return; }
@@ -213,10 +213,16 @@ async function giveFile(word) {
   const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000);
   if (a) facts.microphone = a;
   await tap("listen-file"); await sleep(1200);
-  try { await pickFile(word); } catch (e) {
-    // On these machines the system's picker sometimes shows the files and takes no taps. Its own process is started over, once.
-    note("the Files picker was stuck", say(e)); try { execFileSync("pkill", ["-9", "-f", "DocumentManager"]); } catch {}
-    await launch(); await tap("tab-listen"); await tap("listen-file"); await sleep(4000); await pickFile(word);
+  for (let go = 1; ; go++) try { return await pickFile(word); } catch (e) {
+    // The picker takes the tap, but on these machines the phone's index of files sometimes answers "no such item" for a file
+    // that it shows. The file goes in anew, under a new number, and the picker and the index are started over.
+    if (go > 2) throw e;
+    note(`the Files picker was stuck, try ${go}`, say(e)); await launch();
+    const dir = process.env.FILES_DIR, name = dir && fs.readdirSync(dir).find((f) => f.includes(word));
+    if (name) { fs.rmSync(`${dir}/${name}`); await sleep(1500); fs.copyFileSync(`work/files/${name}`, `${dir}/${name}`); }
+    for (const p of ["DocumentManager.Service", "LocalStorageFileProvider"]) try { execFileSync("pkill", ["-9", "-f", p]); } catch {}
+    simctl("launch", UDID, "com.apple.DocumentsApp"); await sleep(9000);
+    await launch(); await tap("tab-listen"); await tap("listen-file"); await sleep(4000);
   }
 }
 /** Bar by bar, what the chart says. */
@@ -346,10 +352,13 @@ let plan = {
     await tap("tab-listen"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
     if (facts.microphone) note("the microphone question", facts.microphone.text);
     if (await has("listen-problem", 600)) { await shot("listen-problem"); throw new Error("the microphone would not start"); }
-    await see("listen"); await shot("listen-start", 300); hush(); await sleep(11000);
-    // Eleven seconds of nothing: it has to say so, on a page that covers everything else, and go on listening.
+    await see("listen"); await shot("listen-start", 300); hush();
+    // A microphone that gives nothing but zeros is opened again after 2.5 and 7.5 seconds, and the clock starts over with it.
+    for (const t = Date.now(); Date.now() - t < 60000 && !(seconds(`${await read("listen-time")} of`) >= 9); ) await sleep(700);
+    // Nine seconds of nothing: it has to say so, on a page that covers everything else, and go on listening.
     await tap("listen-stop"); const silent = await toastSays(9000); await shot("listen-silence", 0); check("silence is answered with a message", /silence/i.test(silent), silent || "no message");
-    await sleep(3000); playOut("Tin Roof.m4a"); const began = clockNow(), pics = [];
+    await sleep(3500); if (await has("listen-problem", 300)) { await shot("listen-problem"); throw new Error("the microphone did not open again after the silence"); }
+    playOut("Tin Roof.m4a"); const began = clockNow(), pics = [];
     const heard = [];
     for (let i = 0; i < 11; i++) { await sleep(2600); const words = (await tree()).filter((e) => e.visible && /major|minor|seventh|^[A-G][♯♭]?\w{0,4}$/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); heard.push(words[0] ?? "-"); if (i === 3 || i === 8) pics.push(shot(`listen-hearing-${i}`, 0)); }
     await Promise.all(pics); facts.loopMic = sounded(began); note("the Mac's song sounded", facts.loopMic);
