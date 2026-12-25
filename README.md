@@ -6,7 +6,8 @@ logs leave the machine encrypted with the `RESULTS_KEY` secret.
 
 - `run.sh` sets up a simulator, a loopback sound device and Appium.
 - `walkthrough.mjs` taps through the app and writes `results.json`.
-- `sounds.py` makes the test sounds.
+- `sounds.py` makes the test sounds, and `voice.mjs` plays them on the loopback and
+  records how loud each second really was.
 - `standin.mjs` stands in for YouTube's player. YouTube asks GitHub's machines to
   sign in ("confirm you're not a bot", error 150), so its real player never plays here.
 - Nothing the simulator plays reaches the loopback, so the Mac plays the stand-in's

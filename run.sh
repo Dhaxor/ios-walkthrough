@@ -67,6 +67,7 @@ say "walking through"
 node walkthrough.mjs > out/walk.log 2>&1; STATUS=$?
 say "walkthrough ended ($STATUS)"; grep -E "^(PASS|FAIL|NOTE|TOTAL)" out/walk.log | cut -d' ' -f1 | sort | uniq -c >&3
 xcrun simctl spawn "$UDID" log show --style compact --info --start "$START" --predicate "process == \"$EXE\" AND (messageType == error OR messageType == fault OR subsystem CONTAINS 'react' OR category CONTAINS 'javascript')" 2>/dev/null | head -c 6000000 > out/device.log
+xcrun simctl spawn "$UDID" log show --style compact --info --start "$START" --predicate "(process CONTAINS 'DocumentManager' OR process CONTAINS 'FileProvider' OR process == 'fileproviderd') AND messageType >= 16" 2>/dev/null | head -c 3000000 > out/files.log
 find ~/Library/Logs/DiagnosticReports -newer work/start -name "*$EXE*" -exec cp {} out/ \; 2>/dev/null
 tail -c 3000000 out/appium.log > work/a && mv work/a out/appium.log
 say "crash reports: $(ls out/*.ips 2>/dev/null | wc -l | tr -d ' ')"

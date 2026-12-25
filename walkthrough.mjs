@@ -1,7 +1,7 @@
 // Taps through the app on a simulator. Every check prints PASS or FAIL and lands
 // in out/results.json; every screen is photographed. A step that breaks is
 // recorded, the app is started again, and the next step carries on.
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, fork } from "node:child_process";
 import fs from "node:fs";
 import { promisify } from "node:util";
 import { PNG } from "pngjs";
@@ -100,7 +100,14 @@ async function goTo(part) {
 /** A message on the screen that says this. */
 const said = async (word, timeout = 6000) => { const el = await find(pred(`type == "XCUIElementTypeStaticText" AND label CONTAINS "${word}"`), timeout); return el ? String(await el.getAttribute("label").catch(() => "")) : ""; };
 /** The app's own short message, wherever it is shown. It leaves after a few seconds, so it is looked for at once. */
-const toastSays = async (timeout = 6000) => read("toast", "label", timeout);
+const toastSays = async (timeout = 6000) => {
+  // Asked for in one go: on a slow machine it can be gone between finding it and reading it.
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(150)) {
+    const e = await driver.findElement("accessibility id", "toast").catch(() => null), id = e && Object.values(e)[0];
+    if (typeof id === "string" && !e.error) return String((await driver.getElementAttribute(id, "label").catch(() => "")) || "a message that left before it could be read");
+  }
+  return "";
+};
 /** How far down the screen a text stands: a page that opened part way down has it too high. */
 const topOf = async (label) => { const el = await find(pred(`type == "XCUIElementTypeStaticText" AND label == "${label}"`), 4000); return el ? Math.round((await el.getLocation()).y) : -1; };
 /** The free songs are counted in the phone's keychain: an empty one is a new phone. */
@@ -120,9 +127,19 @@ function moved(a, b, y0, y1) {
   for (let y = Math.round(p.height * y0); y < p.height * y1; y += 3) for (let x = 0; x < p.width; x += 3) { const i = (y * p.width + x) * 4; all++; if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) diff++; }
   return Math.round((diff / all) * 1000) / 10;
 }
-let sound = null;
-const hush = () => { sound?.kill("SIGKILL"); sound = null; };
-const playOut = (file) => { hush(); sound = spawn("afplay", [`${FILES}/${file}`], { stdio: "ignore" }); };
+/** The Mac plays and records on the loopback in a process of its own (voice.mjs). */
+const levels = [], voice = fork("voice.mjs"), loaded = new Set();
+voice.on("message", (m) => { if (m.said) log(m.said); else levels.push([Math.round((m.at - T0) / 1000), m.level]); });
+const ready = (file) => {
+  if (loaded.has(file)) return;
+  const wav = `work/${file.replace(/\W/g, "")}.pcm.wav`; execFileSync("afconvert", ["-f", "WAVE", "-d", "LEI16@44100", "-c", "2", `${FILES}/${file}`, wav]);
+  voice.send({ load: file, file: wav }); loaded.add(file);
+};
+const hush = () => { if (voice.connected) voice.send({ hush: true }); };
+const playOut = (file) => { ready(file); voice.send({ play: file }); log("the Mac plays", file); };
+/** When the loopback carried sound since a moment on this run's clock, as "from–to". */
+const sounded = (since) => { const on = levels.filter(([t, l]) => t >= since && l > 0.003).map(([t]) => t); return on.length ? `${on[0] - since}–${on.at(-1) - since}s` : levels.length ? "never" : "not recorded"; };
+const clockNow = () => Math.round((Date.now() - T0) / 1000);
 
 async function alert(want, name, timeout = 6000) {
   const end = Date.now() + timeout;
@@ -155,7 +172,7 @@ async function home() {
 }
 async function pickFile(word) {
   const cell = pred(`type == "XCUIElementTypeCell" AND (label CONTAINS "${word}" OR name CONTAINS "${word}")`);
-  const end = Date.now() + 90000;
+  const end = Date.now() + 120000;
   for (let go = 0; Date.now() < end; ) {
     const c = await find(cell, 700);
     if (c) {
@@ -171,7 +188,7 @@ async function pickFile(word) {
       else await c.click().catch((e) => log("click", say(e)));
       // Copying the file takes a moment, and a second tap would start it over: gone means taken.
       if (go > 3) break;
-      for (const t = Date.now(); Date.now() - t < 12000; ) {
+      for (const t = Date.now(); Date.now() - t < (go === 1 ? 40000 : 12000); ) {
         const open = await find(pred('type == "XCUIElementTypeButton" AND label == "Open" AND enabled == 1'), 100);
         if (open) await open.click().catch(() => {});
         if (!(await find(cell, 100))) { (facts.picker ??= []).push(`${word}: ${way}`); log("the picker took", way); return; }
@@ -226,8 +243,10 @@ let plan = {
     await tap("onb-instrument-next"); await see("onb-hand"); await tap("skin-s5"); await shot("onb-hand", 900);
     await tap("onb-hand-next"); await see("onb-level"); await tap("level-some"); await shot("onb-level");
     await tap("onb-level-next"); await see("onb-try"); const a = await shot("onb-try", 900);
-    await tap("try-play"); const b = await shot("onb-try-playing", 2500);
-    check("the first song plays", (await read("try-play")) === "Pause", await read("try-play"));
+    await tap("try-play"); await sleep(2500);
+    let plays = await read("try-play"); const t = Date.now(); while (plays !== "Pause" && Date.now() - t < 20000) { await sleep(400); plays = await read("try-play"); }
+    check("the first song plays", plays === "Pause", `${plays}, after ${Math.round((Date.now() - t) / 1000)} s more`);
+    await sleep(2500); const b = await shot("onb-try-playing", 0);
     check("the hand moves in onboarding", moved(a, b, 0.25, 0.85) > 1, `${moved(a, b, 0.25, 0.85)}% of the picture changed`);
     await tap("onb-try-next"); await see("paywall"); await shot("paywall-first", 1200);
   },
@@ -238,7 +257,7 @@ let plan = {
     await audit("paywall");
     // There is no App Store account here, so nothing can be bought: this is about how it fails.
     await (await see("paywall-buy")).click();
-    const toast = await toastSays(8000); await shot("paywall-message", 0);
+    const toast = await toastSays(45000); await shot("paywall-message", 0);
     const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 5000);
     await shot("paywall-after-buy", 100);
     facts.buy = { asked, toast }; note("buying without a store", JSON.stringify(facts.buy));
@@ -255,6 +274,7 @@ let plan = {
     check("a song plays at its own speed", p.rate > 0.85 && p.rate < 1.15, JSON.stringify(p));
     check("the hand moves in the player", moved(a, b, 0.2, 0.7) > 1, `${moved(a, b, 0.2, 0.7)}% changed`);
     for (let i = 0; i < 3; i++) await shot(`player-moving-${i}`, 250);
+    if (await has("ending-done", 300)) await tap("ending-done"); if ((await read("player-play")) === "Pause") await tap("player-play");
     await tap("player-face"); await shot("player-chart", 900); await audit("chart"); await tap("player-face");
     await tap("player-speed"); await see("practice-sheet"); await tap("speed-70"); await shot("practice"); await tap("practice-sheet-close");
     await goTo(0.1); if ((await read("player-play")) !== "Pause") await tap("player-play");
@@ -329,10 +349,11 @@ let plan = {
     await see("listen"); await shot("listen-start", 300); hush(); await sleep(11000);
     // Eleven seconds of nothing: it has to say so, on a page that covers everything else, and go on listening.
     await tap("listen-stop"); const silent = await toastSays(9000); await shot("listen-silence", 0); check("silence is answered with a message", /silence/i.test(silent), silent || "no message");
-    await sleep(3000); playOut("Tin Roof.m4a");
+    await sleep(3000); playOut("Tin Roof.m4a"); const began = clockNow(), pics = [];
     const heard = [];
-    for (let i = 0; i < 11; i++) { await sleep(2600); const words = (await tree()).filter((e) => e.visible && /major|minor|seventh|^[A-G][♯♭]?\w{0,4}$/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); heard.push(words[0] ?? "-"); if (i === 3 || i === 8) await shot(`listen-hearing-${i}`, 0); }
-    facts.live = heard; const time = await read("listen-time"); await audit("listen");
+    for (let i = 0; i < 11; i++) { await sleep(2600); const words = (await tree()).filter((e) => e.visible && /major|minor|seventh|^[A-G][♯♭]?\w{0,4}$/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); heard.push(words[0] ?? "-"); if (i === 3 || i === 8) pics.push(shot(`listen-hearing-${i}`, 0)); }
+    await Promise.all(pics); facts.loopMic = sounded(began); note("the Mac's song sounded", facts.loopMic);
+    facts.live = heard; await sleep(Math.max(0, 48000 - (clockNow() - began) * 1000)); const time = await read("listen-time"); await audit("listen");
     check("the microphone runs", seconds(`${time} of`) >= 20, `clock ${time}`);
     check("chords show while it listens", new Set(heard.filter((x) => x !== "-")).size >= 2, heard.join(", "));
     // The song has 48 seconds. Once it is over the chord should leave the screen by itself.
@@ -420,7 +441,8 @@ let plan = {
     await freshSongs(); simctl("terminate", UDID, BUNDLE_ID);
     const st = await standIn({ udid: UDID, song: `${FILES}/03 - The Neighbours - Blue Hour.m4a`, title: "The Neighbours - Blue Hour (Official Video)", by: "The Neighbours",
       // Nothing the simulator plays reaches this Mac's loopback, so the Mac plays the same song the moment the video starts.
-      sound: (on) => (on ? playOut("03 - The Neighbours - Blue Hour.m4a") : hush()) });
+      sound: (on) => { if (on) { playOut("03 - The Neighbours - Blue Hour.m4a"); st.mark("the Mac plays the song"); began = clockNow(); } else hush(); } });
+    let began = 0; ready("03 - The Neighbours - Blue Hour.m4a");
     try {
       await launch(); await home(); await tap("songs-video"); await see("video-find");
       const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);
@@ -430,11 +452,13 @@ let plan = {
       const hears = /^(Listening|Tap when the song is over)$/; let time = "";
       for (const t = Date.now(); Date.now() - t < 25000; ) { words = await read("video-words"); time = await read("video-time"); if (hears.test(words) && seconds(`${time} of`) >= 5) break; await sleep(300); }
       check("stand-in: it hears the video", hears.test(words) && seconds(`${time} of`) >= 5, `clock ${time}; it says: ${words}`);
+      note("the Mac's song sounded beside the video", sounded(began));
       const v1 = await shot("standin-hearing", 0), v2 = await shot("standin-hearing-later", 4000);
       check("stand-in: the video keeps playing while the microphone is open", moved(v1, v2, 0.12, 0.32) > 5, `${moved(v1, v2, 0.12, 0.32)}% of the video changed`);
       if (await has("video-mic", 300)) throw new Error("the microphone would not start beside the video");
       // It ends by itself with the video.
       const t = Date.now(); while (!(await has("keep", 400)) && Date.now() - t < 300000) if (await has("writing-trouble", 100)) { await shot("standin-trouble"); throw new Error("nothing could be written from the video"); }
+      facts.loopVideo = sounded(began); note("the Mac's song beside the video, all of it", facts.loopVideo);
       facts.standinKeep = await read("keep-summary"); check("stand-in: the chart is written when the video ends", await has("keep", 500), facts.standinKeep);
       const title = await read("keep-title", "value"), by = await read("keep-by", "value"); check("stand-in: the video's name fills in the song", title === "Blue Hour" && by === "The Neighbours", `${title} / ${by}`); await shot("standin-keep", 700);
       await tap("keep-save"); await see("player", 40000); check("stand-in: the video sits in the player", await has("video", 6000)); await sleep(3000); await shot("standin-player", 0);
@@ -521,7 +545,8 @@ try {
     log(`— ${name} took ${((Date.now() - t) / 1000).toFixed(0)}s`);
   }
 } finally {
-  hush(); save();
+  hush(); facts.levels = levels.map(([t, l]) => `${t}:${l}`).join(" "); save();
+  if (voice.connected) voice.disconnect();
   const f = results.filter((r) => r.kind === "FAIL").length;
   console.log(`TOTAL ${results.filter((r) => r.kind === "PASS").length} passed, ${f} failed`);
   await driver.deleteSession().catch(() => {});

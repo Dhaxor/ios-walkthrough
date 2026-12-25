@@ -17,7 +17,7 @@ function Player(el, o){ var me=this; if(typeof el==="string") el=document.getEle
   window.addEventListener("message",function(m){ if(m.source!==f.contentWindow) return; var x=m.data; var was=me.i; if(x.i){me.i=x.i;me.at=Date.now()}
     if(x.k==="ready"&&ev.onReady) ev.onReady({target:me}); if(x.i&&x.i.s!==was.s&&ev.onStateChange) ev.onStateChange({target:me,data:x.i.s}); if(x.i&&x.i.r!==was.r&&ev.onPlaybackRateChange) ev.onPlaybackRateChange({target:me,data:x.i.r}); });
   me.tell=function(k,v){ f.contentWindow.postMessage({k:k,v:v},"*"); }; me.f=f; }
-Player.prototype={ playVideo:function(){this.tell("play")}, pauseVideo:function(){this.tell("pause")}, seekTo:function(t){this.tell("seek",t)}, setPlaybackRate:function(r){this.tell("rate",r)},
+Player.prototype={ destroy:function(){this.f.remove()}, playVideo:function(){this.tell("play")}, pauseVideo:function(){this.tell("pause")}, seekTo:function(t){this.tell("seek",t)}, setPlaybackRate:function(r){this.tell("rate",r)},
   /* like the real one: between its frame's messages the clock runs on by itself */ getCurrentTime:function(){return this.i.s===1?Math.min(this.i.d||1e9,this.i.t+(Date.now()-this.at)/1000*this.i.r):this.i.t}, getPlayerState:function(){return this.i.s}, getPlaybackRate:function(){return this.i.r}, getDuration:function(){return this.i.d}, getIframe:function(){return this.f} };
 window.YT={Player:Player,PlayerState:{ENDED:0,PLAYING:1,PAUSED:2,BUFFERING:3,CUED:5}}; setTimeout(function(){window.onYouTubeIframeAPIReady&&window.onYouTubeIframeAPIReady()},0); })();`;
 
