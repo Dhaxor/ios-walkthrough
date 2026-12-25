@@ -1,8 +1,9 @@
 // Taps through the app on a simulator. Every check prints PASS or FAIL and lands
 // in out/results.json; every screen is photographed. A step that breaks is
 // recorded, the app is started again, and the next step carries on.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import { promisify } from "node:util";
 import { PNG } from "pngjs";
 import { remote } from "webdriverio";
 import { realPlayerInSafari, standIn } from "./standin.mjs";
@@ -41,7 +42,10 @@ let n = 1;
 async function shot(name, wait = 400) {
   await sleep(wait);
   const file = `${OUT}/${String(n++).padStart(2, "0")}-${name}.png`;
-  try { simctl("io", UDID, "screenshot", file); } catch (e) { log("no shot", name, say(e)); }
+  // Never blocking: a picture can take over a minute here, and the stand-in's server lives in this same process.
+  const t = Date.now();
+  try { await promisify(execFile)("xcrun", ["simctl", "io", UDID, "screenshot", file], { timeout: 120000 }); } catch (e) { log("no shot", name, say(e)); }
+  if (Date.now() - t > 8000) log("a slow picture", name, `${Math.round((Date.now() - t) / 1000)} s`);
   return file;
 }
 const find = async (sel, timeout = 12000) => {
@@ -159,14 +163,18 @@ async function pickFile(word) {
       // The last row can lie under the picker's own tab bar.
       if (r && r.y + r.height * 0.3 > win.height * 0.82) { await drag(true, 0.25); continue; }
       if (r && r.y < win.height * 0.2) { await drag(false, 0.25); continue; }
-      // The picture first, then the middle.
-      if (r) await driver.execute("mobile: tap", { x: r.x + r.width / 2, y: r.y + r.height * (go++ % 2 ? 0.5 : 0.25) }); else await c.click();
+      // Three ways of tapping, because the system's picker does not always take the first.
+      const way = r ? ["a tap", "a press", "a click"][go % 3] : "a click"; go++;
+      const x = r && Math.round(r.x + r.width / 2), y = r && Math.round(r.y + r.height * 0.25);
+      if (way === "a tap") await driver.execute("mobile: tap", { x, y });
+      else if (way === "a press") { await driver.performActions([{ type: "pointer", id: "f", parameters: { pointerType: "touch" }, actions: [{ type: "pointerMove", duration: 0, x, y }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 140 }, { type: "pointerUp", button: 0 }] }]).catch((e) => log("press", say(e))); await driver.releaseActions().catch(() => {}); }
+      else await c.click().catch((e) => log("click", say(e)));
       // Copying the file takes a moment, and a second tap would start it over: gone means taken.
       if (go > 3) break;
       for (const t = Date.now(); Date.now() - t < 12000; ) {
         const open = await find(pred('type == "XCUIElementTypeButton" AND label == "Open" AND enabled == 1'), 100);
         if (open) await open.click().catch(() => {});
-        if (!(await find(cell, 100))) return;
+        if (!(await find(cell, 100))) { (facts.picker ??= []).push(`${word}: ${way}`); log("the picker took", way); return; }
         await sleep(500);
       }
       continue;
@@ -177,8 +185,10 @@ async function pickFile(word) {
     if (browse) await browse.click();
     await sleep(900);
   }
-  await tree(`picker-${word.replace(/\W/g, "")}`);
-  throw new Error(`the Files picker never showed ${word}`);
+  const shown = !!(await find(cell, 500)); await tree(`picker-${word.replace(/\W/g, "")}`);
+  const cancel = await find(pred('type == "XCUIElementTypeButton" AND label == "Cancel"'), 500); let shut = false;
+  if (cancel) { await cancel.click().catch(() => {}); await sleep(2500); shut = !(await find(cell, 500)); }
+  throw new Error(shown ? `the Files picker showed ${word} and took no tap on it; its Cancel ${shut ? "works" : "doesn't work either"}` : `the Files picker never showed ${word}`);
 }
 /** Opens the listening screen and hands it a file. */
 async function giveFile(word) {
@@ -417,11 +427,12 @@ let plan = {
       let words = ""; for (const t = Date.now(); !/Tap to play/.test(words) && Date.now() - t < 30000; ) words = await read("video-words");
       await shot("standin-ready", 0); check("stand-in: ready to play", /Tap to play/.test(words), words);
       await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
-      const v1 = await shot("standin-hearing", 1500), v2 = await shot("standin-hearing-later", 5000);
+      const hears = /^(Listening|Tap when the song is over)$/; let time = "";
+      for (const t = Date.now(); Date.now() - t < 25000; ) { words = await read("video-words"); time = await read("video-time"); if (hears.test(words) && seconds(`${time} of`) >= 5) break; await sleep(300); }
+      check("stand-in: it hears the video", hears.test(words) && seconds(`${time} of`) >= 5, `clock ${time}; it says: ${words}`);
+      const v1 = await shot("standin-hearing", 0), v2 = await shot("standin-hearing-later", 4000);
       check("stand-in: the video keeps playing while the microphone is open", moved(v1, v2, 0.12, 0.32) > 5, `${moved(v1, v2, 0.12, 0.32)}% of the video changed`);
-      words = await read("video-words"); const time = await read("video-time");
       if (await has("video-mic", 300)) throw new Error("the microphone would not start beside the video");
-      check("stand-in: it hears the video", !/can.t hear/i.test(words) && seconds(`${time} of`) >= 5, `clock ${time}; it says: ${words}`);
       // It ends by itself with the video.
       const t = Date.now(); while (!(await has("keep", 400)) && Date.now() - t < 300000) if (await has("writing-trouble", 100)) { await shot("standin-trouble"); throw new Error("nothing could be written from the video"); }
       facts.standinKeep = await read("keep-summary"); check("stand-in: the chart is written when the video ends", await has("keep", 500), facts.standinKeep);

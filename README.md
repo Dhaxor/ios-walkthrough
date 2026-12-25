@@ -12,5 +12,8 @@ logs leave the machine encrypted with the `RESULTS_KEY` secret.
 - Nothing the simulator plays reaches the loopback, so the Mac plays the stand-in's
   song itself the moment the video starts. The `loopback` step measures where each
   sound goes; it is only worth running after a change to the sound setup.
-- Each phone's tour runs in two halves side by side (`steps` in the workflow). The
-  repository variable `STEPS`, if set, replaces both with the steps named in it.
+- Each run is one half of the tour on one phone (`gh workflow run walkthrough.yml
+  -f size=small -f half=b`), so four can go side by side. `-f steps=standin` runs
+  only the steps named.
+- GitHub drops a job that no Mac picks up within 15 minutes. `-f mac=macos-15` asks
+  the other kind of Mac.

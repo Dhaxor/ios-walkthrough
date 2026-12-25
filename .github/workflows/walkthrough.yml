@@ -1,44 +1,41 @@
 name: Walkthrough
+run-name: ${{ inputs.size }}-${{ inputs.half }} ${{ inputs.tag }}
+# One half of the tour on one phone per run, so each asks for its own Mac and can ask again.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      size: { description: Which phone, type: choice, options: [large, small], required: true }
+      half: { description: Which half of the tour, type: choice, options: [a, b], required: true }
+      mac: { description: Which kind of Mac, type: choice, options: [macos-26, macos-15], default: macos-26 }
+      steps: { description: Only these steps, type: string, default: "" }
+      tag: { description: A name to find the run by, type: string, default: "" }
 permissions:
   contents: read
 concurrency:
-  group: walkthrough
+  group: walkthrough-${{ inputs.size }}-${{ inputs.half }}
   cancel-in-progress: true
 jobs:
   walk:
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac }}
     timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Two halves of the tour per phone, side by side.
-          - { size: large, half: a, phone: "iPhone 17 Pro", steps: "paywall,player,ways,tools,file,mic,again" }
-          - { size: large, half: b, phone: "iPhone 17 Pro", steps: "trouble,standin,tuner,auditWorks,tabs,limit,denied,bigText" }
-          - { size: small, half: a, phone: "iPhone SE (3rd generation)", steps: "paywall,player,ways,tools,file,mic,again" }
-          - { size: small, half: b, phone: "iPhone SE (3rd generation)", steps: "trouble,standin,tuner,auditWorks,tabs,limit,denied,bigText" }
     steps:
       - uses: actions/checkout@v4
       - name: Walk through the app
         env:
           APP_URL: ${{ secrets.APP_URL }}
-          PHONE: ${{ matrix.phone }}
-          SIZE: ${{ matrix.size }}
-          STEPS: ${{ vars.STEPS || matrix.steps }}
+          PHONE: ${{ inputs.size == 'large' && 'iPhone 17 Pro' || 'iPhone SE (3rd generation)' }}
+          SIZE: ${{ inputs.size }}
+          STEPS: ${{ inputs.steps || (inputs.half == 'a' && 'paywall,player,ways,tools,file,mic,again' || 'trouble,standin,tuner,auditWorks,tabs,limit,denied,bigText') }}
         run: bash run.sh
       - name: Encrypt the results
         if: always()
         env:
           RESULTS_KEY: ${{ secrets.RESULTS_KEY }}
-        run: tar -czf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:RESULTS_KEY -out "results-${{ matrix.size }}-${{ matrix.half }}.bin"
+        run: tar -czf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:RESULTS_KEY -out "results-${{ inputs.size }}-${{ inputs.half }}.bin"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: results-${{ matrix.size }}-${{ matrix.half }}
-          path: results-${{ matrix.size }}-${{ matrix.half }}.bin
+          name: results-${{ inputs.size }}-${{ inputs.half }}
+          path: results-${{ inputs.size }}-${{ inputs.half }}.bin
           retention-days: 3
           compression-level: 0

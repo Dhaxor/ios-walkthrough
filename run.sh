@@ -7,6 +7,9 @@ say() { echo "== $(date -u +%T) $*"; echo "$(date -u +%T) $*" >&3; }
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
 
 say "getting everything ready"
+# An older Mac starts with an older Xcode; the newest one it has brings the newest iPhones.
+case "$(sw_vers -productVersion)" in 15.*) sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)";; esac
+echo "macOS $(sw_vers -productVersion), $(xcodebuild -version | tr '\n' ' ')"
 ( curl -fsSL --retry 3 -o work/app.tar.gz "$APP_URL" && tar -xzf work/app.tar.gz -C work/app && echo "app ready" ) & P_APP=$!
 ( npm install -g appium@4.1.0 --no-audit --no-fund && appium driver install --source=npm appium-xcuitest-driver@13.13.1 \
   && appium driver run xcuitest download-wda -- --kind=sim --platform=iOS --outdir="$PWD/work/wda" --fallback-queue-max-len=5; ls work/wda ) > out/setup-appium.log 2>&1 & P_APPIUM=$!
