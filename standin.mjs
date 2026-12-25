@@ -44,6 +44,8 @@ export async function standIn({ udid, song, title, by }) {
     log.push(`${((Date.now() - t0) / 1000).toFixed(1)} ${q.method} ${u.host}${u.pathname} referer ${q.headers.referer ?? "none"}`);
     if (u.pathname === "/iframe_api") return send("text/javascript", api);
     if (u.pathname.startsWith("/embed/")) return send("text/html", frame);
+    // The same song on a bare page, for the simulator's own Safari: a tap anywhere plays it.
+    if (u.pathname === "/bare") return send("text/html", `<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0;height:100vh;background:#357" onclick="var a=document.getElementById('a');a.play().then(function(){document.body.style.background='#4a4';fetch('/standin-log',{method:'POST',body:'bare page plays'})},function(e){fetch('/standin-log',{method:'POST',body:'bare page refused '+e.name})})"><audio id="a" src="/standin-song" preload="auto" playsinline></audio>`);
     if (u.pathname === "/oembed") return send("application/json", JSON.stringify({ title, author_name: by }));
     if (u.pathname === "/standin-song") {
       const all = fs.statSync(song).size, m = /bytes=(\d+)-(\d*)/.exec(q.headers.range ?? ""), a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], all - 1) : all - 1;

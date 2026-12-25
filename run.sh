@@ -14,7 +14,7 @@ npm install --no-audit --no-fund > out/setup-npm.log 2>&1 & P_NPM=$!
 python3 sounds.py work/files & P_SOUNDS=$!
 
 # A loopback sound device: what this Mac plays is what the simulator's microphone hears.
-brew install --cask blackhole-2ch > out/setup-sound.log 2>&1; brew install switchaudio-osx >> out/setup-sound.log 2>&1
+brew install --cask blackhole-2ch > out/setup-sound.log 2>&1; brew install switchaudio-osx sox >> out/setup-sound.log 2>&1
 sudo killall coreaudiod || true; sleep 4
 SwitchAudioSource -a
 SwitchAudioSource -t output -s "BlackHole 2ch"; SwitchAudioSource -t input -s "BlackHole 2ch"

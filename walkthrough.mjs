@@ -224,6 +224,7 @@ let plan = {
     await audit("paywall");
     // There is no App Store account here, so nothing can be bought: this is about how it fails.
     await (await see("paywall-buy")).click();
+    for (let i = 0; i < 5; i++) await shot(`paywall-buying-${i}`, 150);
     // The message is only up for a few seconds, so it is looked for at once, and a system question after it.
     const toast = await said("charged", 5000); const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 5000);
     await shot("paywall-after-buy", 100);
@@ -363,6 +364,35 @@ let plan = {
     await tap("player-play"); await sleep(4000); const b = await shot("video-playing", 0), one = await read("player-now"); await sleep(5000); const c = await shot("video-playing-later", 0), two = await read("player-now");
     check("the video plays beside the chart", moved(b, c, 0.12, 0.32) > 5, `${moved(b, c, 0.12, 0.32)}% changed; ${one} then ${two}`);
     await tap("player-play"); await tap("player-speed"); await see("practice-sheet"); await shot("video-practice", 700); await tap("voice-band"); await tap("practice-sheet-close"); await sleep(3000); await shot("video-to-band");
+  },
+  /** Where does each sound go? The Mac records its own loopback while each thing plays, so a silent microphone can be told from a silent player. */
+  async loopback() {
+    const level = (name, secs = 4) => {
+      let out = ""; try { out = execFileSync("bash", ["-c", `sox -t coreaudio "BlackHole 2ch" -n trim 0 ${secs} stat 2>&1`], { encoding: "utf8", timeout: 30000 }); } catch (e) { out = String(e.stdout ?? e.message); }
+      const rms = Number(/RMS\s+amplitude:\s+([\d.]+)/.exec(out)?.[1] ?? NaN), now = execFileSync("SwitchAudioSource", ["-c", "-t", "output"], { encoding: "utf8" }).trim();
+      (facts.loopback ??= {})[name] = rms; note(`loopback, ${name}`, Number.isNaN(rms) ? out.slice(0, 300) : `${rms} (output: ${now})`); return rms;
+    };
+    hush(); await home(); level("nothing playing");
+    playOut("Tin Roof.m4a"); await sleep(1500); level("the Mac plays a song"); hush();
+    await openSample("blue-hour"); await tap("player-play"); await sleep(3000); level("the app plays its sample"); await tap("player-play"); await tap("player-close");
+    await freshSongs(); simctl("terminate", UDID, BUNDLE_ID);
+    const st = await standIn({ udid: UDID, song: `${FILES}/03 - The Neighbours - Blue Hour.m4a`, title: "The Neighbours - Blue Hour (Official Video)", by: "The Neighbours" });
+    try {
+      simctl("openurl", UDID, "https://www.youtube.com/bare"); await sleep(9000); await shot("bare-page", 0);
+      await driver.execute("mobile: tap", { x: Math.round(win.width / 2), y: Math.round(win.height / 2) }).catch((e) => note("the tap in Safari", say(e)));
+      await sleep(3000); level("Safari plays the stand-in's song"); await shot("bare-page-tapped", 0); try { simctl("terminate", UDID, "com.apple.mobilesafari"); } catch {}
+      await launch(); await home(); await tap("songs-video"); await see("video-find");
+      const text = await see("video-text"); await text.click(); await text.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);
+      let words = ""; for (const t = Date.now(); !/Tap to play/.test(words) && Date.now() - t < 30000; ) words = await read("video-words");
+      await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
+      await sleep(4000); level("the video plays beside the app's microphone"); await shot("loop-video-alone", 0); note("the app says, video alone", await read("video-words"));
+      playOut("Tin Roof.m4a"); await sleep(5000); level("the video and a song from the Mac"); await shot("loop-video-and-mac", 0); note("the app says, with the Mac's song", await read("video-words"));
+      await sleep(12000); await shot("loop-video-and-mac-later", 0); await tap("video-go"); hush();
+      for (const t = Date.now(); !(await has("keep", 400)) && Date.now() - t < 120000; ) if (await has("writing-trouble", 100)) break;
+      if (!(await has("keep", 500))) { await shot("loop-nothing-written"); note("the app wrote", "nothing"); return; }
+      note("the app wrote", await read("keep-summary")); await tap("keep-save"); await see("player", 40000); await sleep(3000); await tap("player-play"); await sleep(4000);
+      level("the video plays beside the chart, microphone off"); await shot("loop-player", 0);
+    } finally { st.stop(); hush(); fs.writeFileSync(`${OUT}/standin.log`, st.log.join("\n")); }
   },
   /** The same screens with a stand-in for YouTube's player that plays one of our own songs, so what is written can be checked. */
   async standin() {
