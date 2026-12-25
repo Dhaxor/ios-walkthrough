@@ -5,6 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { PNG } from "pngjs";
 import { remote } from "webdriverio";
+import { realPlayerInSafari, standIn } from "./standin.mjs";
 
 const { UDID, BUNDLE_ID, WDA_APP, SIZE = "large" } = process.env;
 const only = (process.env.STEPS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -80,10 +81,29 @@ async function reach(id) {
 }
 const seconds = (s) => { const m = /(\d+):(\d+) of/.exec(s); return m ? +m[1] * 60 + +m[2] : NaN; };
 const place = async () => seconds(await read("player-scrubber", "value"));
-/** How fast the song moves, against the clock on the wall. */
+/** How fast the song moves, against the clock on the wall: from one change of the second to another, and how long it took to begin. */
 async function pace(ms = 9000) {
-  const a = await place(), t = Date.now(); await sleep(ms); const b = await place(), dt = (Date.now() - t) / 1000;
-  return { from: a, to: b, rate: Math.round(((b - a) / dt) * 100) / 100 };
+  const tick = async (was, most) => { const end = Date.now() + most; let v = was; while (v === was && Date.now() < end) v = await place(); return [v, Date.now()]; };
+  const t0 = Date.now(), first = await place(), [a, ta] = await tick(first, 9000); await sleep(ms);
+  const held = await place(), [b, tb] = await tick(held, 2600);
+  return { from: a, to: b, rate: Math.round(((b - a) / ((tb - ta) / 1000)) * 100) / 100, began: Math.round((ta - t0) / 100) / 10 };
+}
+/** Moves the song to a part of itself, 0 to 1. */
+async function goTo(part) {
+  const r = await driver.getElementRect((await see("player-scrubber")).elementId);
+  await driver.execute("mobile: tap", { x: r.x + r.width * part, y: r.y + r.height / 2 }); await sleep(700);
+}
+/** A message on the screen that says this. */
+const said = async (word, timeout = 6000) => { const el = await find(pred(`type == "XCUIElementTypeStaticText" AND label CONTAINS "${word}"`), timeout); return el ? String(await el.getAttribute("label").catch(() => "")) : ""; };
+/** The free songs are counted in the phone's keychain: an empty one is a new phone. */
+async function freshSongs() { hush(); simctl("terminate", UDID, BUNDLE_ID); simctl("keychain", UDID, "reset"); await launch(); await see("songs", 60000); }
+/** Shuts the system's share sheet the way a thumb would: a tap above it. */
+async function shutShare(name) {
+  await driver.execute("mobile: tap", { x: win.width / 2, y: win.height * 0.2 }); await sleep(1500);
+  let open = !!(await find(pred('name == "UIActivityContentView"'), 300));
+  if (open) { await drag(false, 0.6); await sleep(1200); open = !!(await find(pred('name == "UIActivityContentView"'), 300)); }
+  check(`${name}: the share sheet shuts and the song is still there`, !open && (await has("player-menu", 2000)));
+  if (open) { await launch(); await openSample("blue-hour"); }
 }
 /** Share of pixels that changed between two pictures, in a band of the screen. */
 function moved(a, b, y0, y1) {
@@ -127,16 +147,22 @@ async function home() {
 }
 async function pickFile(word) {
   const cell = pred(`type == "XCUIElementTypeCell" AND (label CONTAINS "${word}" OR name CONTAINS "${word}")`);
-  const end = Date.now() + 60000;
-  while (Date.now() < end) {
+  const end = Date.now() + 90000;
+  for (let go = 0; Date.now() < end; ) {
     const c = await find(cell, 700);
     if (c) {
-      await c.click(); await sleep(700);
-      const open = await find(pred('type == "XCUIElementTypeButton" AND label == "Open" AND enabled == 1'), 400);
-      if (open) await open.click();
-      // The first tap can land while the list is still settling: gone means taken.
-      await sleep(900);
-      if (!(await find(cell, 500))) return;
+      const r = await driver.getElementRect(c.elementId).catch(() => null);
+      // The last row can lie under the picker's own tab bar.
+      if (r && r.y + r.height * 0.3 > win.height * 0.82) { await drag(true, 0.25); continue; }
+      // The picture first, then the middle.
+      if (r) await driver.execute("mobile: tap", { x: r.x + r.width / 2, y: r.y + r.height * (go++ % 2 ? 0.5 : 0.25) }); else await c.click();
+      // Copying the file takes a moment, and a second tap would start it over: gone means taken.
+      for (const t = Date.now(); Date.now() - t < 12000; ) {
+        const open = await find(pred('type == "XCUIElementTypeButton" AND label == "Open" AND enabled == 1'), 100);
+        if (open) await open.click().catch(() => {});
+        if (!(await find(cell, 100))) return;
+        await sleep(500);
+      }
       continue;
     }
     const here = await find(pred('type == "XCUIElementTypeCell" AND (label BEGINSWITH "On My iPhone" OR name CONTAINS "On My iPhone")'), 400);
@@ -187,9 +213,10 @@ let plan = {
     // There is no App Store account here, so nothing can be bought: this is about how it fails.
     await (await see("paywall-buy")).click();
     // The message is only up for a few seconds, so it is looked for at once, and a system question after it.
-    const toast = await read("toast", "label", 5000); const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 5000);
+    const toast = await said("App Store", 5000); const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 5000);
     await shot("paywall-after-buy", 100);
     facts.buy = { asked, toast }; note("buying without a store", JSON.stringify(facts.buy));
+    check("a purchase that can't happen says so", /weren.t charged/.test(toast) || !!asked, toast || JSON.stringify(asked));
     check("the paywall survives a failed purchase", await has("paywall", 2000));
     await tap("paywall-not-now"); await see("songs"); await shot("songs-empty", 900); await audit("songs");
     check("a new person sees the empty shelf", await has("songs-empty"));
@@ -204,7 +231,7 @@ let plan = {
     for (let i = 0; i < 3; i++) await shot(`player-moving-${i}`, 250);
     await tap("player-face"); await shot("player-chart", 900); await audit("chart"); await tap("player-face");
     await tap("player-speed"); await see("practice-sheet"); await tap("speed-70"); await shot("practice"); await tap("practice-sheet-close");
-    if ((await read("player-play")) !== "Pause") await tap("player-play");
+    await goTo(0.1); if ((await read("player-play")) !== "Pause") await tap("player-play");
     const s = await pace(10000); check("70% speed is 70%", s.rate > 0.58 && s.rate < 0.82, JSON.stringify(s));
     await tap("player-speed"); await tap("speed-100"); await tap("practice-sheet-close");
     await tap("player-loop"); await sleep(600); const looped = await read("player-loop"); await shot("player-loop");
@@ -213,8 +240,7 @@ let plan = {
     await tap("player-loop"); await audit("player");
     // Out of the app and back, still playing or cleanly paused.
     if ((await read("player-play")) === "Pause") await tap("player-play");
-    const r = await driver.getElementRect((await see("player-scrubber")).elementId);
-    await driver.execute("mobile: tap", { x: r.x + r.width * 0.97, y: r.y + r.height / 2 }); await sleep(700);
+    await goTo(0.97);
     const near = await place(); await tap("player-play");
     check("the end of the song is noticed", await has("player-ending", 15000), `jumped to ${near}s`); await shot("player-ending", 700);
     if (await has("ending-done", 500)) await tap("ending-done");
@@ -233,27 +259,7 @@ let plan = {
     check("a chord can be put right", now !== was && /D flat|C sharp|D♭|C♯/i.test(now), `${was} → ${now}`); await shot("fixed", 100);
     await tap("player-menu"); await see("menu-sheet"); await shot("menu"); await tap("menu-share"); await see("share-sheet"); await shot("share-choices", 700); await tap("share-pdf"); await sleep(5000); await shot("share", 0);
     const sheet = (await tree()).some((e) => /ActivityListView|Copy|Save to Files/.test(e.name + e.label)); check("the share sheet opens", sheet);
-    const close = await find(pred('type == "XCUIElementTypeButton" AND (label == "Close" OR name == "header.closeButton")'), 1500); if (close) await close.click(); else await launch();
-  },
-  /** YouTube's own player, out loud, and the microphone beside it. The Mac's sound is looped back into the simulator. */
-  async video() {
-    await home(); await tap("songs-video"); await see("video-find"); await shot("video-find", 700); await audit("video-find");
-    const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/YE7VzlLtp-4"); await see("video-hear", 20000);
-    await sleep(6000); await shot("video-ready"); check("the video opens", !(await has("video-trouble", 500)), await read("video-words"));
-    await tap("video-go"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 1500 : 6000); if (a) facts.microphone = a;
-    // Our own tune over the film's, so that there are chords to hear.
-    playOut("Tin Roof.m4a"); await sleep(9000); const v1 = await shot("video-hearing", 0); await sleep(12000); const v2 = await shot("video-hearing-later", 0);
-    const words = await read("video-words"), time = await read("video-time");
-    check("the video plays while the microphone is open", moved(v1, v2, 0.12, 0.32) > 5, `${moved(v1, v2, 0.12, 0.32)}% of the video changed`);
-    check("it hears for as long as the video plays", seconds(`${time} of`) >= 15, `clock ${time}; it says: ${words}`);
-    check("it isn't silence", !/can.t hear/i.test(words), words);
-    await tap("video-go"); hush(); const t = Date.now();
-    while (!(await has("keep", 400)) && Date.now() - t < 180000) if (await has("writing-trouble", 100)) { await shot("video-trouble"); throw new Error("nothing could be written from the video"); }
-    facts.videoKeep = await read("keep-summary"); check("the video's name fills in the song", /Big Buck Bunny/.test(await read("keep-title", "value")), await read("keep-title", "value")); await shot("video-keep", 700);
-    await tap("keep-save"); await see("player", 40000); check("the video sits in the player", await has("video", 6000)); await sleep(3000); await shot("video-player", 0);
-    await tap("player-play"); await sleep(4000); const b = await shot("video-playing", 0), one = await read("player-now"); await sleep(5000); const c = await shot("video-playing-later", 0), two = await read("player-now");
-    check("the video plays beside the chart", moved(b, c, 0.12, 0.32) > 5, `${moved(b, c, 0.12, 0.32)}% changed; ${one} then ${two}`);
-    await tap("player-play"); await tap("player-speed"); await see("practice-sheet"); await shot("video-practice", 700); await tap("voice-band"); await tap("practice-sheet-close"); await sleep(3000); await shot("video-to-band");
+    await shutShare("PDF");
   },
   async tools() {
     await home(); await openSample("blue-hour"); await tap("player-speed"); await see("practice-sheet");
@@ -262,13 +268,14 @@ let plan = {
     facts.band = Math.round((Date.now() - t) / 100) / 10; note("the backing track", `ready ${facts.band}s after it was asked for`);
     await tap("player-play"); await shot("count-in", 0); await sleep(4000); const p = await pace(7000);
     check("the backing track plays at the song's speed", p.rate > 0.85 && p.rate < 1.15, JSON.stringify(p)); await shot("band", 0); await tap("player-play");
+    // Off again straight away: it would hold up every song after this one.
+    await tap("player-speed"); await tap("count-switch"); await tap("practice-sheet-close");
     await tap("player-how"); await see("play-sheet"); await (await reach("guide-switch")).click(); await shot("strumming", 600); await tap("play-sheet-close"); await shot("strokes", 700);
     for (const what of ["share-midi", "share-text"]) {
       await tap("player-menu"); await tap("menu-share"); await see("share-sheet"); await tap(what); await sleep(3000); await shot(what, 0);
       check(`${what} opens the share sheet`, (await tree()).some((e) => /ActivityListView|Copy|Save to Files/.test(e.name + e.label)));
-      const close = await find(pred('type == "XCUIElementTypeButton" AND (label == "Close" OR name == "header.closeButton")'), 1500); if (close) { await close.click(); await sleep(900); } else { await launch(); await openSample("blue-hour"); }
+      await shutShare(what);
     }
-    await tap("player-speed"); await tap("count-switch"); await tap("practice-sheet-close");
   },
   async file() {
     await home(); if (!facts.blue) { await openSample("blue-hour"); facts.blue = await chart(); await tap("player-close"); }
@@ -309,12 +316,69 @@ let plan = {
     await tap("player-play"); const p = await pace(7000); check("its own recording plays back", p.rate > 0.8 && p.rate < 1.2, JSON.stringify(p));
   },
   async trouble() {
-    for (const [word, want] of [["Too Short", /too short/i], ["Silence", /No chords|too short/i], ["Very Long", /ten minutes/i], ["Broken", /can.t be opened/i]]) {
+    await freshSongs();
+    for (const [word, want] of [["Too Short", /too short/i], ["Very Long", /ten minutes/i], ["Broken", /can.t be opened/i], ["Silence", /No chords|too short/i]]) {
       await home(); await giveFile(word);
-      const ok = await has("writing-trouble", 60000); const words = ok ? (await tree()).filter((e) => e.type === "StaticText").map((e) => e.label) : [];
+      let ok = false; for (const t = Date.now(); !ok && Date.now() - t < 60000 && !(await has("keep", 100)); ) ok = await has("writing-trouble", 500); const words = ok ? (await tree()).filter((e) => e.type === "StaticText").map((e) => e.label) : [];
       await shot(`trouble-${word.replace(" ", "-").toLowerCase()}`);
       check(`${word} is refused kindly`, want.test(words.join(" ")), words[0] ?? "nothing shown"); if (ok) await tap("trouble-home");
     }
+  },
+  /** YouTube's own player, out loud, and the microphone beside it. The Mac's sound is looped back into the simulator. */
+  async video() {
+    await freshSongs();
+    await home(); await tap("songs-video"); await see("video-find"); await shot("video-find", 700); await audit("video-find");
+    const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/YE7VzlLtp-4"); await see("video-hear", 20000);
+    await sleep(6000); await shot("video-ready"); check("the video opens", !(await has("video-trouble", 500)), await read("video-words"));
+    await tap("video-go"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 1500 : 6000); if (a) facts.microphone = a;
+    // Our own tune over the film's, so that there are chords to hear.
+    playOut("Tin Roof.m4a"); await sleep(9000); const v1 = await shot("video-hearing", 0); await sleep(12000); const v2 = await shot("video-hearing-later", 0);
+    if (await has("video-trouble", 500)) {
+      // Is it the app, or does YouTube turn this machine away? Its real player on a bare page in Safari, on the same phone, tells.
+      const says = (await tree()).filter((e) => e.type === "StaticText").map((e) => e.label); hush();
+      const c = await realPlayerInSafari({ udid: UDID, id: "YE7VzlLtp-4" }); await shot("safari-real-player", 0); c.close(); facts.safari = c.said; await launch();
+      note("YouTube's real player in Safari on this phone", `${c.played ? "plays" : "does not play"}: ${c.said.slice(0, 6).join(", ")}`);
+      check("the app plays a video that Safari plays here", !c.played, says[0]); return;
+    }
+    const words = await read("video-words"), time = await read("video-time");
+    check("the video plays while the microphone is open", moved(v1, v2, 0.12, 0.32) > 5, `${moved(v1, v2, 0.12, 0.32)}% of the video changed`);
+    check("it hears for as long as the video plays", seconds(`${time} of`) >= 15, `clock ${time}; it says: ${words}`);
+    check("it isn't silence", !/can.t hear/i.test(words), words);
+    await tap("video-go"); hush(); const t = Date.now();
+    while (!(await has("keep", 400)) && Date.now() - t < 180000) if (await has("writing-trouble", 100)) { await shot("video-trouble"); throw new Error("nothing could be written from the video"); }
+    facts.videoKeep = await read("keep-summary"); check("the video's name fills in the song", /Big Buck Bunny/.test(await read("keep-title", "value")), await read("keep-title", "value")); await shot("video-keep", 700);
+    await tap("keep-save"); await see("player", 40000); check("the video sits in the player", await has("video", 6000)); await sleep(3000); await shot("video-player", 0);
+    await tap("player-play"); await sleep(4000); const b = await shot("video-playing", 0), one = await read("player-now"); await sleep(5000); const c = await shot("video-playing-later", 0), two = await read("player-now");
+    check("the video plays beside the chart", moved(b, c, 0.12, 0.32) > 5, `${moved(b, c, 0.12, 0.32)}% changed; ${one} then ${two}`);
+    await tap("player-play"); await tap("player-speed"); await see("practice-sheet"); await shot("video-practice", 700); await tap("voice-band"); await tap("practice-sheet-close"); await sleep(3000); await shot("video-to-band");
+  },
+  /** The same screens with a stand-in for YouTube's player that plays one of our own songs, so what is written can be checked. */
+  async standin() {
+    if (!facts.tin) { await home(); await openSample("tin-roof"); facts.tin = await chart(); await tap("player-close"); }
+    await freshSongs(); simctl("terminate", UDID, BUNDLE_ID);
+    const st = await standIn({ udid: UDID, song: `${FILES}/Tin Roof.m4a`, title: "The Neighbours - Tin Roof (Official Video)", by: "The Neighbours" }); facts.standin = st.log;
+    try {
+      await launch(); await home(); await tap("songs-video"); await see("video-find");
+      const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);
+      await sleep(5000); await shot("standin-ready"); check("stand-in: ready to play", /Tap to play/.test(await read("video-words")), await read("video-words"));
+      await tap("video-go"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 1500 : 6000); if (a) facts.microphone = a;
+      if (await has("video-mic", 800)) throw new Error("the microphone would not start beside the video");
+      await sleep(8000); const v1 = await shot("standin-hearing", 0); await sleep(6000); const v2 = await shot("standin-hearing-later", 0);
+      const words = await read("video-words"), time = await read("video-time");
+      check("stand-in: the video keeps playing while the microphone is open", moved(v1, v2, 0.12, 0.32) > 5, `${moved(v1, v2, 0.12, 0.32)}% of the video changed`);
+      check("stand-in: it hears the video", !/can.t hear/i.test(words) && seconds(`${time} of`) >= 8, `clock ${time}; it says: ${words}`);
+      // It ends by itself with the video.
+      const t = Date.now(); while (!(await has("keep", 400)) && Date.now() - t < 240000) if (await has("writing-trouble", 100)) { await shot("standin-trouble"); throw new Error("nothing could be written from the video"); }
+      check("stand-in: the chart is written when the video ends", await has("keep", 500), await read("keep-summary"));
+      check("stand-in: the video's name fills in the song", (await read("keep-title", "value")) === "Tin Roof" && (await read("keep-by", "value")) === "The Neighbours", `${await read("keep-title", "value")} / ${await read("keep-by", "value")}`); await shot("standin-keep", 700);
+      await tap("keep-save"); await see("player", 40000); check("stand-in: the video sits in the player", await has("video", 6000)); await sleep(3000); await shot("standin-player", 0);
+      const mine = await chart(); facts.standinChart = mine; check("stand-in: bar by bar it is the song's own chart", alike(mine, facts.tin) >= 70, `${alike(mine, facts.tin)}% of bars agree`);
+      await tap("player-play"); const p = await pace(8000); const b = await shot("standin-playing", 0), one = await read("player-now"); await sleep(4000); const c = await shot("standin-playing-later", 0), two = await read("player-now");
+      check("stand-in: the chart runs with the video", p.rate > 0.8 && p.rate < 1.2 && moved(b, c, 0.12, 0.32) > 5, `${JSON.stringify(p)}; ${moved(b, c, 0.12, 0.32)}% of the video changed; ${one} then ${two}`);
+      if ((await read("player-play")) === "Pause") await tap("player-play");
+      await tap("player-speed"); await see("practice-sheet"); await shot("standin-practice", 700); await tap("voice-band"); await tap("practice-sheet-close"); await sleep(3000); await shot("standin-to-band", 0);
+      check("stand-in: from the video to the backing track", !(await has("video", 500)), "");
+    } finally { st.stop(); hush(); fs.writeFileSync(`${OUT}/standin.log`, st.log.join("\n")); }
   },
   async tuner() {
     await home(); await tap("tab-tuner"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
