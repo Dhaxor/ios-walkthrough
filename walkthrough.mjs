@@ -66,7 +66,7 @@ async function tree(name) {
 async function drag(up = true, far = 0.4) {
   const x = Math.round(win.width / 2), a = Math.round(win.height * (up ? 0.65 : 0.35)), b = Math.round(a + win.height * far * (up ? -1 : 1));
   await driver.performActions([{ type: "pointer", id: "f", parameters: { pointerType: "touch" }, actions: [{ type: "pointerMove", duration: 0, x, y: a }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 80 }, { type: "pointerMove", duration: 350, x, y: b }, { type: "pause", duration: 120 }, { type: "pointerUp", button: 0 }] }]);
-  await driver.releaseActions().catch(() => {}); await sleep(400);
+  await driver.releaseActions().catch(() => {}); await sleep(900);
 }
 /** Scrolls until the thing is well on the screen, then taps it. */
 async function reach(id) {
@@ -134,7 +134,10 @@ async function pickFile(word) {
       await c.click(); await sleep(700);
       const open = await find(pred('type == "XCUIElementTypeButton" AND label == "Open" AND enabled == 1'), 400);
       if (open) await open.click();
-      return;
+      // The first tap can land while the list is still settling: gone means taken.
+      await sleep(900);
+      if (!(await find(cell, 500))) return;
+      continue;
     }
     const here = await find(pred('type == "XCUIElementTypeCell" AND (label BEGINSWITH "On My iPhone" OR name CONTAINS "On My iPhone")'), 400);
     if (here) { await here.click(); await sleep(900); continue; }
@@ -182,8 +185,9 @@ let plan = {
     note("paywall says", JSON.stringify(facts.paywall));
     await audit("paywall");
     // There is no App Store account here, so nothing can be bought: this is about how it fails.
-    await tap("paywall-buy"); const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 9000);
-    const toast = (await tree()).find((e) => e.name === "toast" || /App Store|try again|couldn.t|can.t/i.test(e.label))?.label ?? "";
+    await (await see("paywall-buy")).click();
+    // The message is only up for a few seconds, so it is looked for at once, and a system question after it.
+    const toast = await read("toast", "label", 5000); const asked = await alert(/cancel|not now|ok/i, "paywall-buy-system", 5000);
     await shot("paywall-after-buy", 100);
     facts.buy = { asked, toast }; note("buying without a store", JSON.stringify(facts.buy));
     check("the paywall survives a failed purchase", await has("paywall", 2000));
@@ -227,9 +231,44 @@ let plan = {
     await tap("player-now"); await see("fix-sheet"); await shot("fix"); await audit("fix"); const was = await read("player-now");
     await tap("fix-root-1"); await tap("fix-here"); await sleep(600); const now = await read("player-now");
     check("a chord can be put right", now !== was && /D flat|C sharp|D♭|C♯/i.test(now), `${was} → ${now}`); await shot("fixed", 100);
-    await tap("player-menu"); await see("menu-sheet"); await shot("menu"); await tap("menu-share"); await sleep(2500); await shot("share", 0);
+    await tap("player-menu"); await see("menu-sheet"); await shot("menu"); await tap("menu-share"); await see("share-sheet"); await shot("share-choices", 700); await tap("share-pdf"); await sleep(5000); await shot("share", 0);
     const sheet = (await tree()).some((e) => /ActivityListView|Copy|Save to Files/.test(e.name + e.label)); check("the share sheet opens", sheet);
     const close = await find(pred('type == "XCUIElementTypeButton" AND (label == "Close" OR name == "header.closeButton")'), 1500); if (close) await close.click(); else await launch();
+  },
+  /** YouTube's own player, out loud, and the microphone beside it. The Mac's sound is looped back into the simulator. */
+  async video() {
+    await home(); await tap("songs-video"); await see("video-find"); await shot("video-find", 700); await audit("video-find");
+    const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/YE7VzlLtp-4"); await see("video-hear", 20000);
+    await sleep(6000); await shot("video-ready"); check("the video opens", !(await has("video-trouble", 500)), await read("video-words"));
+    await tap("video-go"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 1500 : 6000); if (a) facts.microphone = a;
+    // Our own tune over the film's, so that there are chords to hear.
+    playOut("Tin Roof.m4a"); await sleep(9000); const v1 = await shot("video-hearing", 0); await sleep(12000); const v2 = await shot("video-hearing-later", 0);
+    const words = await read("video-words"), time = await read("video-time");
+    check("the video plays while the microphone is open", moved(v1, v2, 0.12, 0.32) > 5, `${moved(v1, v2, 0.12, 0.32)}% of the video changed`);
+    check("it hears for as long as the video plays", seconds(`${time} of`) >= 15, `clock ${time}; it says: ${words}`);
+    check("it isn't silence", !/can.t hear/i.test(words), words);
+    await tap("video-go"); hush(); const t = Date.now();
+    while (!(await has("keep", 400)) && Date.now() - t < 180000) if (await has("writing-trouble", 100)) { await shot("video-trouble"); throw new Error("nothing could be written from the video"); }
+    facts.videoKeep = await read("keep-summary"); check("the video's name fills in the song", /Big Buck Bunny/.test(await read("keep-title", "value")), await read("keep-title", "value")); await shot("video-keep", 700);
+    await tap("keep-save"); await see("player", 40000); check("the video sits in the player", await has("video", 6000)); await sleep(3000); await shot("video-player", 0);
+    await tap("player-play"); await sleep(4000); const b = await shot("video-playing", 0), one = await read("player-now"); await sleep(5000); const c = await shot("video-playing-later", 0), two = await read("player-now");
+    check("the video plays beside the chart", moved(b, c, 0.12, 0.32) > 5, `${moved(b, c, 0.12, 0.32)}% changed; ${one} then ${two}`);
+    await tap("player-play"); await tap("player-speed"); await see("practice-sheet"); await shot("video-practice", 700); await tap("voice-band"); await tap("practice-sheet-close"); await sleep(3000); await shot("video-to-band");
+  },
+  async tools() {
+    await home(); await openSample("blue-hour"); await tap("player-speed"); await see("practice-sheet");
+    await tap("count-switch"); const t = Date.now(); await tap("voice-band"); await tap("click-switch"); await tap("practice-sheet-close");
+    while (/Making/.test(await read("player-play")) && Date.now() - t < 90000) await sleep(300);
+    facts.band = Math.round((Date.now() - t) / 100) / 10; note("the backing track", `ready ${facts.band}s after it was asked for`);
+    await tap("player-play"); await shot("count-in", 0); await sleep(4000); const p = await pace(7000);
+    check("the backing track plays at the song's speed", p.rate > 0.85 && p.rate < 1.15, JSON.stringify(p)); await shot("band", 0); await tap("player-play");
+    await tap("player-how"); await see("play-sheet"); await (await reach("guide-switch")).click(); await shot("strumming", 600); await tap("play-sheet-close"); await shot("strokes", 700);
+    for (const what of ["share-midi", "share-text"]) {
+      await tap("player-menu"); await tap("menu-share"); await see("share-sheet"); await tap(what); await sleep(3000); await shot(what, 0);
+      check(`${what} opens the share sheet`, (await tree()).some((e) => /ActivityListView|Copy|Save to Files/.test(e.name + e.label)));
+      const close = await find(pred('type == "XCUIElementTypeButton" AND (label == "Close" OR name == "header.closeButton")'), 1500); if (close) { await close.click(); await sleep(900); } else { await launch(); await openSample("blue-hour"); }
+    }
+    await tap("player-speed"); await tap("count-switch"); await tap("practice-sheet-close");
   },
   async file() {
     await home(); if (!facts.blue) { await openSample("blue-hour"); facts.blue = await chart(); await tap("player-close"); }
@@ -285,6 +324,14 @@ let plan = {
     await sleep(1500); playOut("tone-sharp.wav"); await sleep(3500); const sharp = [await read("tuner-note"), await read("tuner-word")]; await shot("tuner-sharp", 0); hush();
     check("a sharp A says loosen it", sharp[0] === "A" && /loosen/i.test(sharp[1]), sharp.join(", "));
   },
+  /** The audit has to be able to find something before "nothing found" means anything: Apple's own Settings always has remarks. */
+  async auditWorks() {
+    simctl("launch", UDID, "com.apple.Preferences"); await sleep(2500);
+    await driver.updateSettings({ defaultActiveApplication: "com.apple.Preferences" }).catch(() => {});
+    await audit("Apple Settings"); await driver.updateSettings({ defaultActiveApplication: BUNDLE_ID }).catch(() => {});
+    note("the accessibility audit", (facts.audit?.["Apple Settings"]?.length ?? 0) > 0 ? "finds things when there are some" : "found nothing in Settings either, so its silence proves nothing");
+    await launch();
+  },
   async tabs() {
     await home(); await tap("tab-chords"); await see("chords"); await shot("chords", 700); await audit("chords");
     await (await reach("chords-pick-root-5")).click(); await (await reach("chords-pick-kind-min7")).click(); await drag(false, 0.4); await drag(false, 0.4); await shot("chords-fm7", 700);
@@ -318,7 +365,7 @@ let plan = {
   async denied() {
     await home(); simctl("privacy", UDID, "revoke", "microphone", BUNDLE_ID); await launch(); await see("tab-listen", 30000); await tap("tab-listen");
     const a = await alert(/Don.t Allow|Don’t Allow/, "microphone-again", 4000); check("without a microphone it says what to do", await has("listen-problem", 6000), a?.pressed ?? ""); await shot("listen-problem", 500);
-    if (await has("listen-close", 500)) await tap("listen-close"); else await launch();
+    if (await has("listen-back", 500)) await tap("listen-back"); else await launch();
     await tap("tab-tuner"); await shot("tuner-problem", 1200); check("so does the tuner", await has("tuner-problem", 3000));
   },
   async bigText() {
