@@ -1,11 +1,11 @@
 // The Mac's voice and its ear, in a process of their own so that nothing the walkthrough does can make them stutter.
 // One player stays open and is handed silence until there is a song: a player started for each song took up to 20
-// seconds to be heard on these Macs. A recorder on the same loopback tells how loud each second really was.
+// seconds to be heard on these Macs. (It is still the way out if the open one will not run.) A recorder on the same loopback tells how loud each second really was.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 
-const RATE = 44100, CHUNK = Buffer.alloc((RATE / 10) * 4), LOOP = "BlackHole 2ch", songs = new Map();
-let now = null, gone = false;
+const RATE = 44100, CHUNK = Buffer.alloc((RATE / 10) * 4), LOOP = "BlackHole 2ch", songs = new Map(), files = new Map();
+let now = null, gone = false, fails = 0, plain = null;
 
 /** The samples of a 16-bit stereo WAV. */
 export function samplesOf(b) {
@@ -17,7 +17,7 @@ export function samplesOf(b) {
 function speak() {
   const sox = spawn("sox", ["-q", "--buffer", "4096", "-t", "raw", "-r", String(RATE), "-e", "signed", "-b", "16", "-c", "2", "-", "-t", "coreaudio", LOOP], { stdio: ["pipe", "ignore", "pipe"] });
   let open = true, says = ""; sox.stderr.on("data", (d) => (says += d)); sox.stdin.on("error", () => {});
-  sox.on("exit", (code) => { open = false; if (gone) return; process.send({ said: `the voice stopped (${code}) ${says.slice(0, 200)}` }); setTimeout(speak, 1000); });
+  sox.on("exit", (code) => { open = false; if (gone) return; fails++; process.send({ said: `the voice stopped (${code}) ${says.slice(0, 200)}` }); if (fails < 4) setTimeout(speak, 1000); });
   const more = () => {
     if (!open) return;
     let b = CHUNK;
@@ -39,9 +39,9 @@ function listen() {
 
 if (process.send) {
   process.on("message", (m) => {
-    if (m.load) songs.set(m.load, samplesOf(fs.readFileSync(m.file)));
-    if (m.play) { const pcm = songs.get(m.play); now = pcm ? { pcm, at: 0 } : null; }
-    if (m.hush) now = null;
+    if (m.load) { songs.set(m.load, samplesOf(fs.readFileSync(m.file))); files.set(m.load, m.file); }
+    if (m.play) { const pcm = songs.get(m.play); now = pcm ? { pcm, at: 0 } : null; plain?.kill("SIGKILL"); plain = fails < 4 ? null : spawn("afplay", [files.get(m.play)], { stdio: "ignore" }); }
+    if (m.hush) { now = null; plain?.kill("SIGKILL"); plain = null; }
   });
   process.on("disconnect", () => { gone = true; process.exit(0); });
   speak(); listen();
