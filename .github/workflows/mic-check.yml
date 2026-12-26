@@ -1,0 +1,13 @@
+name: Microphone check
+on: { push: { branches: [mic-check] } }
+permissions: { contents: read }
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash mic-check.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: mic-check, path: out, retention-days: 3 }

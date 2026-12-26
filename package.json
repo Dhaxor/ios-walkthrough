@@ -1,9 +1,0 @@
-{
-  "name": "ios-walkthrough",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "pngjs": "7.0.0",
-    "webdriverio": "9.32.0"
-  }
-}
