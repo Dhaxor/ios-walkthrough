@@ -139,13 +139,13 @@ const hush = () => { if (voice.connected) voice.send({ hush: true }); };
 /** Plays a tone until the recorder hears it, so that a quiet Mac is never taken for a deaf app. */
 async function soundWorks() {
   const from = clockNow(); ready("tone-a.wav");
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 160; i++) {
     // The tone has 14 seconds.
     if (i % 24 === 0) voice.send({ play: "tone-a.wav" });
     await sleep(500);
     if (levels.some(([at, l]) => at > from && l > 0.01)) { hush(); await sleep(1500); return; }
   }
-  hush(); note("THE MAC HAS NO SOUND, so the checks that need it mean nothing here", "no tone heard on the loopback in 45 s");
+  hush(); note("THE MAC HAS NO SOUND, so the checks that need it mean nothing here", "no tone heard on the loopback in 80 s");
 }
 /** `fresh` for a song beside a video, see voice.mjs. */
 const playOut = (file, fresh = false) => { ready(file); voice.send({ play: file, fresh }); log("the Mac plays", file); };
@@ -257,7 +257,7 @@ async function openSample(id) { const el = await reach(`sample-sample-${id}`); a
 let plan = {
   async onboarding() {
     await see("welcome", 60000); await shot("welcome", 1500); await audit("welcome");
-    await tap("welcome-start"); await see("onb-instrument"); await shot("onb-instrument", 700);
+    await tap("welcome-start"); if (!(await has("onb-instrument", 9000)) && (await has("welcome-start", 500))) { note("the first tap was missed", "tapped again"); await tap("welcome-start"); } await see("onb-instrument"); await shot("onb-instrument", 700);
     await tap("onb-instrument-next"); await see("onb-hand"); await tap("skin-s5"); await shot("onb-hand", 900);
     await tap("onb-hand-next"); await see("onb-level"); await tap("level-some"); await shot("onb-level");
     await tap("onb-level-next"); await see("onb-try"); const a = await shot("onb-try", 900);

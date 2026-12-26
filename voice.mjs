@@ -4,11 +4,14 @@
 // When the app opens the microphone that it uses beside a video, the simulator sets the device up anew, and players and
 // recorders from before that go silent without an error. So a song for a video gets a fresh pair (`fresh`), both are
 // watched and started over when they stand still, and a song that is started over goes on where it would be by now.
-import { execFile, spawn } from "node:child_process";
+// They get 25 seconds to be heard first: on these Macs it can take that long, and starting over too soon never ends.
+// Between songs there is a very faint hiss, as in any real room. The app takes endless zeros for a dead microphone.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 
-const RATE = 44100, CHUNK = Buffer.alloc((RATE / 10) * 4), LOOP = "BlackHole 2ch", STILL_MS = 4000, songs = new Map(), files = new Map();
-let now = null, gone = false, plain = null, voice = null, ear = null, fed = Date.now(), heard = Date.now(), quiet = 0, stuck = 0, pause = 700;
+const RATE = 44100, CHUNK = Buffer.alloc((RATE / 10) * 4), LOOP = "BlackHole 2ch", STILL_MS = 5000, GRACE_MS = 25000, songs = new Map(), files = new Map();
+let now = null, gone = false, plain = null, voice = null, ear = null, fed = Date.now(), heard = Date.now(), alive = Date.now(), grace = Date.now() + GRACE_MS, stuck = 0, pause = 700;
+for (let i = 0; i < CHUNK.length; i += 4) { const x = Math.round((Math.random() - 0.5) * 16); CHUNK.writeInt16LE(x, i); CHUNK.writeInt16LE(x, i + 2); }
 const say = (said) => process.send({ said });
 
 /** The samples of a 16-bit stereo WAV. */
@@ -38,30 +41,30 @@ function listen() {
     left = Buffer.concat([left, d]);
     for (; left.length >= 16000; left = left.subarray(16000)) {
       let e = 0; for (let i = 0; i < 16000; i += 2) e += (left.readInt16LE(i) / 32768) ** 2;
-      const level = Math.round(Math.sqrt(e / 8000) * 1000) / 1000;
-      heard = Date.now(); stuck = 0; quiet = now && level < 0.002 ? quiet + 1 : 0; process.send({ at: heard, level });
+      const level = Math.round(Math.sqrt(e / 8000) * 100000) / 100000;
+      heard = Date.now(); if (level > 0) { alive = heard; grace = 0; stuck = 0; } process.send({ at: heard, level });
     }
   });
   sox.on("exit", () => { if (!gone) setTimeout(listen, pause); });
 }
 
 function watch() {
-  const t = Date.now(), deaf = t - heard > STILL_MS, dumb = t - fed > STILL_MS || quiet > 4;
+  const t = Date.now();
+  if (t < grace) return;
+  const deaf = t - heard > STILL_MS, dumb = t - fed > STILL_MS || t - alive > STILL_MS;
   if (!deaf && !dumb) return;
-  heard = fed = t; quiet = 0; stuck++;
-  say(`the loopback stood still (${deaf ? "recorder" : ""}${deaf && dumb ? " and " : ""}${dumb ? "voice" : ""}), started over, time ${stuck}`);
-  // The Mac's own sound service, when starting ours over has not helped twice.
-  if (stuck === 3) execFile("sudo", ["-n", "killall", "coreaudiod"], (e) => say(`the Mac's sound service was started over${e ? `: ${e.message}` : ""}`));
+  grace = t + GRACE_MS; alive = heard = fed = t; stuck++;
+  say(`the loopback stood still (${[deaf && "recorder", dumb && "voice"].filter(Boolean).join(" and ")}), started over, time ${stuck}`);
   ear?.kill("SIGKILL"); voice?.kill("SIGKILL");
-  if (now && stuck > 3 && !plain) { say("afplay takes over"); plain = spawn("afplay", [now.file], { stdio: "ignore" }); plain.on("exit", () => (plain = null)); }
+  if (now && stuck > 1 && !plain) { say("afplay takes over"); plain = spawn("afplay", [now.file], { stdio: "ignore" }); plain.on("exit", () => (plain = null)); }
 }
 
 if (process.send) {
   process.on("message", (m) => {
     if (m.load) { songs.set(m.load, samplesOf(fs.readFileSync(m.file))); files.set(m.load, m.file); }
-    if (m.play || m.hush) { now = null; quiet = 0; plain?.kill("SIGKILL"); }
+    if (m.play || m.hush) { now = null; plain?.kill("SIGKILL"); }
     if (m.play && songs.has(m.play)) now = { pcm: songs.get(m.play), at: 0, file: files.get(m.play), from: Date.now() };
-    if (m.fresh) { pause = 50; ear?.kill("SIGKILL"); voice?.kill("SIGKILL"); setTimeout(() => (pause = 700), 1000); }
+    if (m.fresh) { pause = 50; grace = Date.now() + GRACE_MS; ear?.kill("SIGKILL"); voice?.kill("SIGKILL"); setTimeout(() => (pause = 700), 1000); }
   });
   process.on("disconnect", () => { gone = true; ear?.kill("SIGKILL"); voice?.kill("SIGKILL"); plain?.kill("SIGKILL"); process.exit(0); });
   speak(); listen(); setInterval(watch, 500);
