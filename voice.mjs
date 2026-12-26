@@ -1,12 +1,14 @@
 // The Mac's voice and its ear, in a process of their own so that nothing the walkthrough does can make them stutter.
 // One player stays open and is handed silence until there is a song: a player started for each song took up to 20
 // seconds to be heard on these Macs. A recorder on the same loopback tells how loud each second really was.
-// Now and then the loopback stops for both without an error. So each is watched, and started over when it stands still.
+// When the app opens the microphone that it uses beside a video, the simulator sets the device up anew, and players and
+// recorders from before that go silent without an error. So a song for a video gets a fresh pair (`fresh`), both are
+// watched and started over when they stand still, and a song that is started over goes on where it would be by now.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 
 const RATE = 44100, CHUNK = Buffer.alloc((RATE / 10) * 4), LOOP = "BlackHole 2ch", STILL_MS = 4000, songs = new Map(), files = new Map();
-let now = null, gone = false, plain = null, voice = null, ear = null, fed = Date.now(), heard = Date.now(), quiet = 0, stuck = 0;
+let now = null, gone = false, plain = null, voice = null, ear = null, fed = Date.now(), heard = Date.now(), quiet = 0, stuck = 0, pause = 700;
 const say = (said) => process.send({ said });
 
 /** The samples of a 16-bit stereo WAV. */
@@ -18,8 +20,8 @@ export function samplesOf(b) {
 
 function speak() {
   const sox = spawn("sox", ["-q", "--buffer", "4096", "-t", "raw", "-r", String(RATE), "-e", "signed", "-b", "16", "-c", "2", "-", "-t", "coreaudio", LOOP], { stdio: ["pipe", "ignore", "pipe"] });
-  let open = true, says = ""; voice = sox; fed = Date.now(); sox.stderr.on("data", (d) => (says += d)); sox.stdin.on("error", () => {});
-  sox.on("exit", (code) => { open = false; if (gone) return; if (code) say(`the voice stopped (${code}) ${says.slice(0, 200)}`); setTimeout(speak, 700); });
+  let open = true, says = ""; voice = sox; fed = Date.now(); if (now) now.at = Math.round(((Date.now() - now.from) / 1000) * RATE) * 4; sox.stderr.on("data", (d) => (says += d)); sox.stdin.on("error", () => {});
+  sox.on("exit", (code) => { open = false; if (gone) return; if (code) say(`the voice stopped (${code}) ${says.slice(0, 200)}`); setTimeout(speak, pause); });
   const more = () => {
     if (!open) return;
     let b = CHUNK; fed = Date.now();
@@ -40,7 +42,7 @@ function listen() {
       heard = Date.now(); stuck = 0; quiet = now && level < 0.002 ? quiet + 1 : 0; process.send({ at: heard, level });
     }
   });
-  sox.on("exit", () => { if (!gone) setTimeout(listen, 700); });
+  sox.on("exit", () => { if (!gone) setTimeout(listen, pause); });
 }
 
 function watch() {
@@ -58,7 +60,8 @@ if (process.send) {
   process.on("message", (m) => {
     if (m.load) { songs.set(m.load, samplesOf(fs.readFileSync(m.file))); files.set(m.load, m.file); }
     if (m.play || m.hush) { now = null; quiet = 0; plain?.kill("SIGKILL"); }
-    if (m.play && songs.has(m.play)) now = { pcm: songs.get(m.play), at: 0, file: files.get(m.play) };
+    if (m.play && songs.has(m.play)) now = { pcm: songs.get(m.play), at: 0, file: files.get(m.play), from: Date.now() };
+    if (m.fresh) { pause = 50; ear?.kill("SIGKILL"); voice?.kill("SIGKILL"); setTimeout(() => (pause = 700), 1000); }
   });
   process.on("disconnect", () => { gone = true; ear?.kill("SIGKILL"); voice?.kill("SIGKILL"); plain?.kill("SIGKILL"); process.exit(0); });
   speak(); listen(); setInterval(watch, 500);

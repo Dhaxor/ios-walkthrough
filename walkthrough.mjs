@@ -147,7 +147,8 @@ async function soundWorks() {
   }
   hush(); note("THE MAC HAS NO SOUND, so the checks that need it mean nothing here", "no tone heard on the loopback in 45 s");
 }
-const playOut = (file) => { ready(file); voice.send({ play: file }); log("the Mac plays", file); };
+/** `fresh` for a song beside a video, see voice.mjs. */
+const playOut = (file, fresh = false) => { ready(file); voice.send({ play: file, fresh }); log("the Mac plays", file); };
 /** When the loopback carried sound since a moment on this run's clock, as "from–to". */
 const sounded = (since) => { const on = levels.filter(([t, l]) => t >= since && l > 0.003).map(([t]) => t); return on.length ? `${on[0] - since}–${on.at(-1) - since}s` : levels.length ? "never" : "not recorded"; };
 const clockNow = () => Math.round((Date.now() - T0) / 1000);
@@ -461,7 +462,7 @@ let plan = {
     await freshSongs(); simctl("terminate", UDID, BUNDLE_ID);
     const st = await standIn({ udid: UDID, song: `${FILES}/03 - The Neighbours - Blue Hour.m4a`, title: "The Neighbours - Blue Hour (Official Video)", by: "The Neighbours",
       // Nothing the simulator plays reaches this Mac's loopback, so the Mac plays the same song the moment the video starts.
-      sound: (on) => { if (on) { playOut("03 - The Neighbours - Blue Hour.m4a"); st.mark("the Mac plays the song"); began = clockNow(); } else hush(); } });
+      sound: (on) => { if (on) { playOut("03 - The Neighbours - Blue Hour.m4a", true); st.mark("the Mac plays the song"); began = clockNow(); } else hush(); } });
     let began = 0; ready("03 - The Neighbours - Blue Hour.m4a");
     try {
       await launch(); await home(); await tap("songs-video"); await see("video-find");
