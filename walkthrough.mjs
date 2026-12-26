@@ -377,6 +377,7 @@ let plan = {
     const f = await see("keep-title"); await f.click(); await sleep(700); await shot("keep-typing", 500); await f.setValue("From the air\n"); await sleep(500);
     await tap("keep-save"); await see("player", 40000); await shot("mic-player", 900);
     const mine = await chart(); facts.air = mine; const words = (l) => new Set(l.map((x) => x.replace(/^Bar \d+, /, ""))); const w = words(mine), s = words(facts.tin);
+    { const named = mine.map((x, i) => (/No chord/.test(x) ? -1 : i)).filter((i) => i >= 0); check("the quiet room around the song is left out", named.length > 0 && named[0] <= 3 && mine.length - 1 - named.at(-1) <= 4, `${named[0]} empty bars before the song and ${mine.length - 1 - named.at(-1)} after it, of ${mine.length}`); }
     check("what it heard is the song that played", [...w].filter((x) => s.has(x)).length >= 3, `heard ${[...w].join(", ")}; the song has ${[...s].join(", ")}`);
     await tap("player-play"); const p = await pace(7000); check("its own recording plays back", p.rate > 0.8 && p.rate < 1.2, JSON.stringify(p));
   },
