@@ -320,8 +320,8 @@ let plan = {
     await tap("player-now"); await see("fix-sheet"); await shot("fix"); await audit("fix"); const was = await read("player-now");
     await tap("fix-root-1"); await tap("fix-here"); await sleep(600); const now = await read("player-now");
     check("a chord can be put right", now !== was && /D flat|C sharp|D♭|C♯/i.test(now), `${was} → ${now}`); await shot("fixed", 100);
-    await tap("player-menu"); await see("menu-sheet"); await shot("menu"); await tap("menu-share"); await see("share-sheet"); await shot("share-choices", 700); await tap("share-pdf"); await sleep(5000); await shot("share", 0);
-    const sheet = (await tree()).some((e) => /ActivityListView|Copy|Save to Files/.test(e.name + e.label)); check("the share sheet opens", sheet);
+    await tap("player-menu"); await see("menu-sheet"); await shot("menu"); await tap("menu-share"); await see("share-sheet"); await shot("share-choices", 700); await tap("share-pdf");
+    let sheet = false; const p0 = Date.now(); while (!sheet && Date.now() - p0 < 30000) { await sleep(700); sheet = (await tree()).some((e) => /ActivityListView|Copy|Save to Files/.test(e.name + e.label)); } note("the PDF", `there ${Math.round((Date.now() - p0) / 100) / 10}s after it was asked for`); await shot("share", 0); check("the share sheet opens", sheet);
     await shutShare("PDF");
   },
   async tools() {
