@@ -536,6 +536,17 @@ let plan = {
     if (await has("listen-back", 500)) await tap("listen-back"); else await launch();
     await tap("tab-tuner"); await shot("tuner-problem", 1200); check("so does the tuner", await has("tuner-problem", 3000));
   },
+  /** The phone's text size changes while the app is open, and changes back: every letter has to look as it did. */
+  async textSize() {
+    room(); await home();
+    for (const t of ["songs", "tuner", "you"]) {
+      await tap(`tab-${t}`); if (t === "tuner") { const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a; }
+      const before = await shot(`size-${t}`, 1200);
+      simctl("ui", UDID, "content_size", "extra-extra-extra-large"); await sleep(3000); const big = await shot(`size-${t}-big`, 500);
+      simctl("ui", UDID, "content_size", "large"); await sleep(3000); const after = await shot(`size-${t}-after`, 500);
+      check(`${t}: text looks the same after a change of size and back`, moved(before, big, 0.05, 1) > 0.3 && moved(before, after, 0.05, 1) < 0.15, `${moved(before, big, 0.05, 1)}% different when big, ${moved(before, after, 0.05, 1)}% afterwards`);
+    }
+  },
   async bigText() {
     simctl("ui", UDID, "content_size", "accessibility-extra-extra-extra-large"); await launch(); await see("songs", 30000); await shot("big-songs", 900);
     await openSample("porch-light"); await shot("big-player"); await tap("player-speed"); await shot("big-practice"); await tap("practice-sheet-close"); await tap("player-how"); await shot("big-how"); await tap("play-sheet-close"); await tap("player-close");
