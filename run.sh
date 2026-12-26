@@ -16,6 +16,10 @@ echo "macOS $(sw_vers -productVersion), $(xcodebuild -version | tr '\n' ' ')"
 npm install --no-audit --no-fund > out/setup-npm.log 2>&1 & P_NPM=$!
 python3 sounds.py work/files & P_SOUNDS=$!
 
+# Spotlight reads the whole new disk while the tests run.
+sudo mdutil -a -i off > /dev/null 2>&1 || true
+# What keeps this Mac busy, once a minute.
+( while sleep 45; do date -u +%T; top -l 2 -s 3 -n 14 -o cpu -stats pid,command,cpu,th | tail -15; uptime; done > out/busy.log 2>&1 ) &
 # A loopback sound device: what this Mac plays is what the simulator's microphone hears.
 brew install --cask blackhole-2ch > out/setup-sound.log 2>&1; brew install switchaudio-osx sox >> out/setup-sound.log 2>&1
 sudo killall coreaudiod || true; sleep 4

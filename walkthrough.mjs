@@ -1,7 +1,7 @@
 // Taps through the app on a simulator. Every check prints PASS or FAIL and lands
 // in out/results.json; every screen is photographed. A step that breaks is
 // recorded, the app is started again, and the next step carries on.
-import { execFile, execFileSync, fork } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { promisify } from "node:util";
 import { PNG } from "pngjs";
@@ -127,30 +127,19 @@ function moved(a, b, y0, y1) {
   for (let y = Math.round(p.height * y0); y < p.height * y1; y += 3) for (let x = 0; x < p.width; x += 3) { const i = (y * p.width + x) * 4; all++; if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) diff++; }
   return Math.round((diff / all) * 1000) / 10;
 }
-/** The Mac plays and records on the loopback in a process of its own (voice.mjs). */
-const levels = [], voice = fork("voice.mjs"), loaded = new Set();
-voice.on("message", (m) => { if (m.said) log(m.said); else levels.push([Math.round((m.at - T0) / 1000), m.level]); });
-const ready = (file) => {
-  if (loaded.has(file)) return;
-  const wav = `work/${file.replace(/\W/g, "")}.pcm.wav`; execFileSync("afconvert", ["-f", "WAVE", "-d", "LEI16@44100", "-c", "2", `${FILES}/${file}`, wav]);
-  voice.send({ load: file, file: wav }); loaded.add(file);
+/** The Mac's song on the loopback. One player per song: a recorder and a player that stays open were tried too, and
+ *  kept stalling on these busy machines. Ending later than its length means that it was heard that much late. */
+let song = null, hiss = null; const songs = [];
+const hush = () => { song?.kill("SIGKILL"); song = null; };
+const playOut = (file) => {
+  hush(); const mine = { file, from: clockNow(), to: null }; songs.push(mine); log("the Mac plays", file);
+  song = spawn("afplay", [`${FILES}/${file}`], { stdio: "ignore" }); song.on("exit", (code) => { if (code === 0) mine.to = clockNow(); });
 };
-const hush = () => { if (voice.connected) voice.send({ hush: true }); };
-/** Plays a tone until the recorder hears it, so that a quiet Mac is never taken for a deaf app. */
-async function soundWorks() {
-  const from = clockNow(); ready("tone-a.wav");
-  for (let i = 0; i < 160; i++) {
-    // The tone has 14 seconds.
-    if (i % 24 === 0) voice.send({ play: "tone-a.wav" });
-    await sleep(500);
-    if (levels.some(([at, l]) => at > from && l > 0.01)) { hush(); await sleep(1500); return; }
-  }
-  hush(); note("THE MAC HAS NO SOUND, so the checks that need it mean nothing here", "no tone heard on the loopback in 80 s");
-}
-/** `fresh` for a song beside a video, see voice.mjs. */
-const playOut = (file, fresh = false) => { ready(file); voice.send({ play: file, fresh }); log("the Mac plays", file); };
-/** When the loopback carried sound since a moment on this run's clock, as "from–to". */
-const sounded = (since) => { const on = levels.filter(([t, l]) => t >= since && l > 0.003).map(([t]) => t); return on.length ? `${on[0] - since}–${on.at(-1) - since}s` : levels.length ? "never" : "not recorded"; };
+const lengthOf = (file) => { try { return Math.round(+/estimated duration: ([\d.]+)/.exec(execFileSync("afinfo", [`${FILES}/${file}`]).toString())[1]); } catch { return NaN; } };
+/** How the last song went. */
+const sounded = () => { const l = songs.at(-1); return !l ? "no song" : l.to === null ? `still playing, or stopped, ${clockNow() - l.from}s after it was asked for` : `over ${l.to - l.from}s after it was asked for; it has ${lengthOf(l.file)}s`; };
+/** A very faint hiss, as in any real room: the app takes endless zeros for a dead microphone. */
+const room = () => { if (!hiss || hiss.exitCode !== null) hiss = spawn("afplay", [`${FILES}/hiss.wav`], { stdio: "ignore" }); };
 const clockNow = () => Math.round((Date.now() - T0) / 1000);
 
 async function alert(want, name, timeout = 6000) {
@@ -360,20 +349,21 @@ let plan = {
     check("the kept sound plays", p.rate > 0.8 && p.rate < 1.2, JSON.stringify(p));
   },
   async mic() {
-    await soundWorks(); await home(); await openSample("tin-roof"); facts.tin = await chart(); await tap("player-close");
+    room(); await home(); await openSample("tin-roof"); facts.tin = await chart(); await tap("player-close");
     await tap("tab-listen"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
     if (facts.microphone) note("the microphone question", facts.microphone.text);
     if (await has("listen-problem", 600)) { await shot("listen-problem"); throw new Error("the microphone would not start"); }
-    await see("listen"); await shot("listen-start", 300); hush();
+    await see("listen"); const quietFrom = Date.now(); await shot("listen-start", 300); hush();
     // A microphone that gives nothing but zeros is opened again after 2.5 and 7.5 seconds, and the clock starts over with it.
     for (const t = Date.now(); Date.now() - t < 60000 && !(seconds(`${await read("listen-time")} of`) >= 9); ) await sleep(700);
     // Nine seconds of nothing: it has to say so, on a page that covers everything else, and go on listening.
-    await tap("listen-stop"); const silent = await toastSays(9000); await shot("listen-silence", 0); check("silence is answered with a message", /silence/i.test(silent), silent || "no message");
+    await tap("listen-stop"); const silent = await toastSays(9000); await shot("listen-silence", 0); check("silence is answered with a message", /silence/i.test(silent), silent || "no message seen; on a slow Mac it can be gone before it is read");
     await sleep(3500); if (await has("listen-problem", 300)) { await shot("listen-problem"); throw new Error("the microphone did not open again after the silence"); }
+    { const c1 = seconds(`${await read("listen-time")} of`); await sleep(2500); const c2 = seconds(`${await read("listen-time")} of`); check("it listens again after the silence", c2 > c1 && c1 < (Date.now() - quietFrom) / 1000 - 5, `clock ${c1} then ${c2} seconds, ${Math.round((Date.now() - quietFrom) / 1000)}s after it was opened first`); }
     playOut("Tin Roof.m4a"); const began = clockNow(), pics = [];
     const heard = [];
-    for (let i = 0; i < 11; i++) { await sleep(2600); const words = (await tree()).filter((e) => e.visible && /major|minor|seventh|^[A-G][♯♭]?\w{0,4}$/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); heard.push(words[0] ?? "-"); if (i === 3 || i === 8) pics.push(shot(`listen-hearing-${i}`, 0)); }
-    await Promise.all(pics); facts.loopMic = sounded(began); note("the Mac's song sounded", facts.loopMic);
+    for (let i = 0; i < 11; i++) { await sleep(2600); const words = (await tree()).filter((e) => e.visible && /major|minor|seventh|^[A-G][♯♭]?\w{0,4}$/i.test(e.label) && !/listen/i.test(e.name)).map((e) => e.label); heard.push(words[0] ?? "-"); if (i === 6) pics.push(shot(`listen-hearing-${i}`, 0)); }
+    await Promise.all(pics); facts.loopMic = sounded(); note("the Mac's song sounded", facts.loopMic);
     facts.live = heard; await sleep(Math.max(0, 48000 - (clockNow() - began) * 1000)); const time = await read("listen-time"); await audit("listen");
     check("the microphone runs", seconds(`${time} of`) >= 20, `clock ${time}`);
     check("chords show while it listens", new Set(heard.filter((x) => x !== "-")).size >= 2, heard.join(", "));
@@ -446,7 +436,7 @@ let plan = {
       await launch(); await home(); await tap("songs-video"); await see("video-find");
       const text = await see("video-text"); await text.click(); await text.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);
       let words = ""; for (const t = Date.now(); !/Tap to play/.test(words) && Date.now() - t < 30000; ) words = await read("video-words");
-      await soundWorks(); await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
+      room(); await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
       await sleep(4000); level("the video plays beside the app's microphone"); await shot("loop-video-alone", 0); note("the app says, video alone", await read("video-words"));
       playOut("Tin Roof.m4a"); await sleep(5000); level("the video and a song from the Mac"); await shot("loop-video-and-mac", 0); note("the app says, with the Mac's song", await read("video-words"));
       await sleep(12000); await shot("loop-video-and-mac-later", 0); await tap("video-go"); hush();
@@ -462,24 +452,24 @@ let plan = {
     await freshSongs(); simctl("terminate", UDID, BUNDLE_ID);
     const st = await standIn({ udid: UDID, song: `${FILES}/03 - The Neighbours - Blue Hour.m4a`, title: "The Neighbours - Blue Hour (Official Video)", by: "The Neighbours",
       // Nothing the simulator plays reaches this Mac's loopback, so the Mac plays the same song the moment the video starts.
-      sound: (on) => { if (on) { playOut("03 - The Neighbours - Blue Hour.m4a", true); st.mark("the Mac plays the song"); began = clockNow(); } else hush(); } });
-    let began = 0; ready("03 - The Neighbours - Blue Hour.m4a");
+      sound: (on) => { if (on) { playOut("03 - The Neighbours - Blue Hour.m4a"); st.mark("the Mac plays the song"); began = clockNow(); } else hush(); } });
+    let began = 0;
     try {
       await launch(); await home(); await tap("songs-video"); await see("video-find");
       const box = await see("video-text"); await box.click(); await box.setValue("https://youtu.be/standin0001"); await see("video-hear", 20000);
       let words = ""; for (const t = Date.now(); !/Tap to play/.test(words) && Date.now() - t < 30000; ) words = await read("video-words");
       await shot("standin-ready", 0); check("stand-in: ready to play", /Tap to play/.test(words), words);
-      await soundWorks(); await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
+      room(); await tap("video-go"); if (!facts.microphone) facts.microphone = await alert(/^(Allow|OK)$/, "microphone-question", 6000);
       const hears = /^(Listening|Tap when the song is over)$/; let time = "";
       for (const t = Date.now(); Date.now() - t < 25000; ) { words = await read("video-words"); time = await read("video-time"); if (hears.test(words) && seconds(`${time} of`) >= 5) break; await sleep(300); }
       check("stand-in: it hears the video", hears.test(words) && seconds(`${time} of`) >= 5, `clock ${time}; it says: ${words}`);
-      note("the Mac's song sounded beside the video", sounded(began));
+      note("the Mac's song sounded beside the video", sounded());
       const v1 = await shot("standin-hearing", 0), v2 = await shot("standin-hearing-later", 4000);
       check("stand-in: the video keeps playing while the microphone is open", moved(v1, v2, 0.12, 0.32) > 5, `${moved(v1, v2, 0.12, 0.32)}% of the video changed`);
       if (await has("video-mic", 300)) throw new Error("the microphone would not start beside the video");
       // It ends by itself with the video.
       const t = Date.now(); while (!(await has("keep", 400)) && Date.now() - t < 300000) if (await has("writing-trouble", 100)) { await shot("standin-trouble"); throw new Error("nothing could be written from the video"); }
-      facts.loopVideo = sounded(began); note("the Mac's song beside the video, all of it", facts.loopVideo);
+      facts.loopVideo = sounded(); note("the Mac's song beside the video, all of it", facts.loopVideo);
       facts.standinKeep = await read("keep-summary"); check("stand-in: the chart is written when the video ends", await has("keep", 500), facts.standinKeep);
       const title = await read("keep-title", "value"), by = await read("keep-by", "value"); check("stand-in: the video's name fills in the song", title === "Blue Hour" && by === "The Neighbours", `${title} / ${by}`); await shot("standin-keep", 700);
       await tap("keep-save"); await see("player", 40000); check("stand-in: the video sits in the player", await has("video", 6000)); await sleep(3000); await shot("standin-player", 0);
@@ -494,7 +484,7 @@ let plan = {
     } finally { facts.standin = st.log; st.stop(); hush(); fs.writeFileSync(`${OUT}/standin.log`, st.log.join("\n")); }
   },
   async tuner() {
-    await soundWorks(); await home(); await tap("tab-tuner"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
+    room(); await home(); await tap("tab-tuner"); const a = await alert(/^(Allow|OK)$/, "microphone-question", facts.microphone ? 600 : 6000); if (a) facts.microphone = a;
     await see("tuner"); await tap("tuner-guitar"); await shot("tuner"); await audit("tuner");
     playOut("tone-a.wav"); await sleep(3500); const good = [await read("tuner-note"), await read("tuner-word")]; await shot("tuner-in-tune", 0); hush();
     check("an A string reads A, in tune", good[0] === "A" && /in tune/i.test(good[1]), good.join(", "));
@@ -566,8 +556,7 @@ try {
     log(`— ${name} took ${((Date.now() - t) / 1000).toFixed(0)}s`);
   }
 } finally {
-  hush(); facts.levels = levels.map(([t, l]) => `${t}:${l}`).join(" "); save();
-  if (voice.connected) voice.disconnect();
+  hush(); hiss?.kill("SIGKILL"); facts.songs = songs; save();
   const f = results.filter((r) => r.kind === "FAIL").length;
   console.log(`TOTAL ${results.filter((r) => r.kind === "PASS").length} passed, ${f} failed`);
   await driver.deleteSession().catch(() => {});
